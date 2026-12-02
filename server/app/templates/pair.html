@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}配对设备 · {{ app_name }}{% endblock %}
+{% block content %}
+{% if just %}
+{% set dev = known.get(just) %}
+{% set online = dev and dev.last_seen >= just_at %}
+{% if not online %}<meta http-equiv="refresh" content="3">{% endif %}
+<div class="card" style="border-color:var(--accent)">
+  <h2>{% if online %}✓ {{ just }} 已经连上这台电脑{% else %}等 {{ just }} 连上…{% endif %}</h2>
+  {% if online %}
+  <p style="margin:0">设备通过 Wi-Fi “{{ dev.ssid or '?' }}” 连上了（{{ dev.last_seen[11:19] }}）。现在可以拔掉 USB 线了。
+    屏幕要等它下次同步才换（插着 USB 时马上，用电池时按一下圆键）。</p>
+  {% else %}
+  <p class="muted" style="margin:0">配对信息已经写进设备，它正在重启并连 Wi-Fi，一般 10–30 秒。这一页每 3 秒刷新一次。
+    一直连不上的话：看设备屏幕上的提示；Wi-Fi 只支持 2.4 GHz；这台电脑的防火墙要放行端口 {{ port }}（安装脚本会处理）。</p>
+  {% endif %}
+</div>
+{% endif %}
+
+<div class="card">
+  <h2>用 USB 线配对设备</h2>
+  <p class="muted" style="font-size:13px">把设备用 USB 线插到这台电脑上，在这里点“配对”。会把这台电脑的地址（{{ host or '没找到局域网地址' }}，
+    也会用 <code>{{ mdns }}.local</code> 找）、端口 {{ port }}、配对密钥和 Wi-Fi 写进设备。配好以后设备只认这台电脑，
+    换电脑或者换地方（加一个 Wi-Fi）就再插上配一次。Wi-Fi 密码只经过 USB 线。</p>
+  {% if not usb %}
+  <p><b>没有发现插着的设备。</b> 插上 USB 线后 <a href="/pair">刷新</a>。（Ubuntu 上还要有串口权限：
+    <code>sudo usermod -aG dialout $USER</code>，然后注销重新登录。）</p>
+  {% endif %}
+  {% for d in usb %}
+  <div style="border-top:1px solid var(--line);padding-top:10px;margin-top:10px">
+    <p style="margin:0 0 6px"><b>{{ d.info.id or d.port }}</b> <span class="muted">· {{ d.port }}</span>
+      {% if d.error %}<br><span style="color:var(--warn)">{{ d.error }}</span>
+      {% elif d.info.paired %}<br><span class="muted">已经和 {{ d.info.name or '某台电脑' }}（{{ d.info.host }}）配对；再配一次就改成这台。</span>
+      {% else %}<br><span class="muted">还没配对。</span>{% endif %}
+      {% if d.info.wifi %}<br><span class="muted">设备记住的 Wi-Fi：{{ d.info.wifi|join('、') }}</span>{% endif %}
+      {% if d.info.fw %}<br><span class="muted">固件 {{ d.info.fw }}</span>{% endif %}
+    </p>
+    {% if not d.error %}
+    <form method="post" action="/pair" class="row">
+      <input type="hidden" name="port" value="{{ d.port }}">
+      <label>Wi-Fi 名称（2.4 GHz）<input type="text" name="ssid" value="{{ ssid }}" placeholder="设备要连的 Wi-Fi"></label>
+      <label>Wi-Fi 密码<input type="password" name="password" autocomplete="off"
+             placeholder="留空 = 用这台电脑存的 / 设备已记住的"></label>
+      <button>配对</button>
+    </form>
+    {% if d.info.paired %}
+    <form method="post" action="/pair/unpair" style="margin-top:6px" onsubmit="return confirm('解除配对后设备就不连任何电脑了，确定？')">
+      <input type="hidden" name="port" value="{{ d.port }}">
+      <button class="danger">解除配对</button>
+    </form>
+    {% endif %}
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>
+
+<div class="card">
+  <h2>已经连过这台电脑的设备</h2>
+  {% if not known %}<p class="muted" style="margin:0">还没有。</p>{% else %}
+  <table>
+    <tr><th>设备</th><th>最后联系</th><th>Wi-Fi</th><th>电量</th><th>固件</th></tr>
+    {% for id, d in known.items() %}
+    <tr><td>{{ id }}</td><td>{{ d.last_seen.replace('T', ' ') }}</td><td>{{ d.ssid or '' }}</td>
+      <td>{{ d.battery if d.battery is not none else '' }}{% if d.battery is not none %}%{% endif %}{% if d.charging %} ⚡{% endif %}</td>
+      <td>{{ d.firmware or '' }}</td></tr>
+    {% endfor %}
+  </table>{% endif %}
+</div>
+{% endblock %}

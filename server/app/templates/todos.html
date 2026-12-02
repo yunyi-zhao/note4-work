@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}待办 · {{ app_name }}{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>新建待办 / 提醒</h2>
+  <form method="post" action="/todos" class="row">
+    <label style="flex:2 1 200px">内容<input type="text" name="title" required placeholder="例如：给妈妈打电话"></label>
+    <label style="flex:0 1 150px">日期<input type="date" name="due_date"></label>
+    <label style="flex:0 1 110px">时间<input type="time" name="due_time"></label>
+    <label style="flex:0 1 110px">重复<select name="repeat">{% for k, v in REPEATS.items() %}<option value="{{ k }}">{{ v or '不重复' }}</option>{% endfor %}</select></label>
+    <label style="flex:0 0 auto"><input type="checkbox" name="remind" value="1" checked> 到点响铃</label>
+    <button type="submit">添加</button>
+  </form>
+  <p class="muted" style="font-size:13px;margin-bottom:0">有时间且勾选“到点响铃”的会在设备上响铃；只有日期的显示在当天的安排里。</p>
+</div>
+
+<div class="card">
+  <h2>未完成（{{ open_todos|length }}）</h2>
+  {% if not open_todos %}<p class="muted">没有待办。</p>{% endif %}
+  {% for t in open_todos %}
+  <form method="post" action="/todos/{{ t.id }}" id="todo-{{ t.id }}" class="row" style="border-bottom:1px solid var(--line);padding:8px 0">
+    <label style="flex:2 1 180px">内容 {% if t.overdue() %}<span class="tag d-urgent">过期</span>{% endif %}<input type="text" name="title" value="{{ t.title }}"></label>
+    <label style="flex:0 1 150px">日期<input type="date" name="due_date" value="{{ t.due_date or '' }}"></label>
+    <label style="flex:0 1 110px">时间<input type="time" name="due_time" value="{{ t.due_time or '' }}"></label>
+    <label style="flex:0 1 110px">重复<select name="repeat">{% for k, v in REPEATS.items() %}<option value="{{ k }}" {% if k == t.repeat %}selected{% endif %}>{{ v or '不重复' }}</option>{% endfor %}</select></label>
+    <label style="flex:0 0 auto"><input type="checkbox" name="remind" value="1" {% if t.remind %}checked{% endif %}> 响铃</label>
+    <span class="muted" style="flex:0 0 auto">{{ t.due_text() }}</span>
+    <span class="actions" style="flex:0 0 auto">
+      <button type="submit" class="ghost">保存</button>
+      <button type="submit" class="ghost" formaction="/todos/{{ t.id }}/complete">完成</button>
+      <button type="submit" class="danger" formaction="/todos/{{ t.id }}/delete" onclick="return confirm('删除“{{ t.title }}”？')">删除</button>
+    </span>
+  </form>
+  {% endfor %}
+</div>
+
+{% if done_todos %}
+<div class="card">
+  <h2>最近完成</h2>
+  <table>{% for t in done_todos %}<tr><td class="muted" style="width:140px">{{ (t.due_date or '') }}</td><td><s>{{ t.title }}</s></td></tr>{% endfor %}</table>
+</div>
+{% endif %}
+{% endblock %}

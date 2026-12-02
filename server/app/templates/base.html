@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}{{ app_name }}{% endblock %}</title>
+<style>
+:root { --bg:#f6f5f1; --fg:#1d1d1b; --muted:#6b6a64; --line:#dfdcd3; --card:#fff; --accent:#0b6e4f;
+        --warn:#b3261e; --warn-bg:#fdecea; --soon:#8a4b00; --soon-bg:#fff3e0; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#151515; --fg:#e8e6e1; --muted:#a3a19b; --line:#2f2f2f; --card:#1d1d1d; --accent:#5fd3a5;
+          --warn:#f28b82; --warn-bg:#3a1a18; --soon:#ffc069; --soon-bg:#33270f; }
+}
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--fg);
+       font:15px/1.6 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; }
+header { display:flex; flex-wrap:wrap; align-items:center; gap:12px; padding:10px 16px; border-bottom:1px solid var(--line);
+         background:var(--card); position:sticky; top:0; z-index:2; }
+header h1 { font-size:17px; margin:0; }
+header nav { margin-left:auto; display:flex; gap:4px; flex-wrap:wrap; }
+header a { color:var(--fg); text-decoration:none; padding:3px 9px; border-radius:6px; }
+header a.active { background:var(--accent); color:#fff; }
+main { max-width:1100px; margin:0 auto; padding:16px; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin-bottom:16px; }
+/* 碰 NFC 跳过来的那一项（/todos#todo-3 等）：高亮并留出顶部空间 */
+:target { scroll-margin-top:12px; outline:2px solid var(--accent); outline-offset:3px; border-radius:8px; }
+.card h2 { font-size:16px; margin:0 0 10px; }
+.flash { background:#e3f2ec; color:#0b5e43; border-radius:8px; padding:8px 12px; margin-bottom:14px; }
+table { width:100%; border-collapse:collapse; }
+th, td { text-align:left; padding:6px; border-bottom:1px solid var(--line); vertical-align:middle; }
+th { font-weight:600; color:var(--muted); font-size:13px; }
+input, select, button, textarea { font:inherit; color:inherit; }
+input[type=text], input[type=number], input[type=date], input[type=time], input[type=password], select, textarea {
+  background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:4px 7px; width:100%; }
+button, .btn { background:var(--accent); color:#fff; border:0; border-radius:6px; padding:5px 12px; cursor:pointer;
+               text-decoration:none; display:inline-block; }
+button.ghost { background:transparent; color:var(--fg); border:1px solid var(--line); }
+button.danger { background:transparent; color:var(--warn); border:1px solid var(--line); }
+.tag { display:inline-block; padding:0 7px; border-radius:10px; font-size:12px; border:1px solid var(--line); color:var(--muted); }
+.d-urgent { color:var(--warn); background:var(--warn-bg); border-color:transparent; font-weight:600; }
+.d-soon { color:var(--soon); background:var(--soon-bg); border-color:transparent; }
+.muted { color:var(--muted); }
+.row { display:flex; gap:10px; flex-wrap:wrap; align-items:end; }
+.row > label { flex:1 1 120px; font-size:13px; color:var(--muted); }
+.grid { display:grid; grid-template-columns: 1fr 420px; gap:16px; }
+.preview img { width:100%; max-width:400px; image-rendering:pixelated; border:1px solid var(--line); border-radius:6px; background:#fff; }
+.actions form { display:inline; }
+code { background:var(--bg); padding:1px 5px; border-radius:4px; }
+.chips { display:flex; gap:6px; flex-wrap:wrap; }
+.chip { border:1px solid var(--line); border-radius:14px; padding:2px 10px; background:var(--bg); cursor:grab; user-select:none; }
+@media (prefers-color-scheme: dark) {
+  .flash { background:#15322a; color:#9fe8c9; }
+  button, .btn, header a.active { color:#0b1f17; }
+}
+@media (max-width: 900px) { .grid { grid-template-columns:1fr; } .hide-sm { display:none; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>{{ '💼' if work else '🏠' }} {{ app_name }}</h1>
+  <span class="muted hide-sm">{{ now_text }}</span>
+  <nav>
+    {% for key, label, href in [("home","总览","/"),("todos","待办","/todos"),("memos","备忘录","/memos"),("fridge","冰箱","/fridge"),("pair","配对设备","/pair"),("settings","设置","/settings")] %}
+    {% if not (work and key == "fridge") and not (not work and key == "pair") %}
+    <a href="{{ href }}" class="{{ 'active' if tab == key else '' }}">{{ label }}</a>
+    {% endif %}
+    {% endfor %}
+  </nav>
+</header>
+<main>
+{% if flash %}<div class="flash">{{ flash }}</div>{% endif %}
+{% if not keys_ok and tab != 'settings' %}
+<div class="card" style="border-color:var(--warn)"><b>还没配置 API key。</b> 语音功能需要 AI（Claude 或 DeepSeek）和 DeepSeek 语音的 key，请先到 <a href="/settings">设置</a> 填写。网页上手动管理不需要 key。</div>
+{% endif %}
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

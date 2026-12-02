@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}冰箱 · {{ app_name }}{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>手动添加</h2>
+  <form method="post" action="/items" class="row">
+    <label style="flex:2 1 140px">名称<input type="text" name="name" required></label>
+    <label style="flex:0 1 80px">数量<input type="number" step="any" name="quantity"></label>
+    <label style="flex:0 1 70px">单位<input type="text" name="unit"></label>
+    <label style="flex:0 1 90px">位置<select name="location">{% for loc in locations %}<option>{{ loc }}</option>{% endfor %}</select></label>
+    <label style="flex:1 1 140px">到期日<input type="date" name="expires_on"></label>
+    <button type="submit">添加</button>
+  </form>
+</div>
+
+<div class="card">
+  <h2>库存（{{ items|length }} 件）<span class="muted" style="font-weight:400;font-size:13px">　{{ warn_days }} 天内到期的会在设备首页和冰箱页置顶</span></h2>
+  {% if not items %}<p class="muted">冰箱是空的。</p>{% endif %}
+  {% for it in items %}
+  {% set d = it.days_left(today) %}
+  <form method="post" action="/items/{{ it.id }}" class="row" style="border-bottom:1px solid var(--line);padding:8px 0">
+    <label style="flex:2 1 140px">名称<input type="text" name="name" value="{{ it.name }}"></label>
+    <label style="flex:0 1 80px">数量<input type="number" step="any" name="quantity" value="{{ '%g'|format(it.quantity) if it.quantity is not none else '' }}"></label>
+    <label style="flex:0 1 70px">单位<input type="text" name="unit" value="{{ it.unit or '' }}"></label>
+    <label style="flex:0 1 90px">位置<select name="location">{% for loc in locations %}<option {% if loc == it.location %}selected{% endif %}>{{ loc }}</option>{% endfor %}</select></label>
+    <label style="flex:1 1 140px">到期日 {% if it.expiry_estimated %}<span class="tag">估算</span>{% endif %}<input type="date" name="expires_on" value="{{ it.expires_on or '' }}"></label>
+    <span style="flex:0 0 auto"><span class="tag {% if d is not none and d <= 1 %}d-urgent{% elif it.id in soon_ids %}d-soon{% endif %}">{{ days_text(d) }}</span></span>
+    <span class="actions" style="flex:0 0 auto">
+      <button type="submit" class="ghost">保存</button>
+      <button type="submit" class="ghost" formaction="/items/{{ it.id }}/consume">吃完</button>
+      <button type="submit" class="danger" formaction="/items/{{ it.id }}/delete" onclick="return confirm('删除 {{ it.name }}？')">删除</button>
+    </span>
+    <input type="hidden" name="note" value="{{ it.note or '' }}">
+  </form>
+  {% endfor %}
+</div>
+{% endblock %}

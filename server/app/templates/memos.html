@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}备忘录 · {{ app_name }}{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>新建备忘</h2>
+  <form method="post" action="/memos">
+    <div class="row"><label style="flex:1 1 200px">标题（可留空）<input type="text" name="title"></label></div>
+    <div class="row" style="margin-top:8px"><label style="flex:1 1 100%">内容<textarea name="body" rows="3" required></textarea></label></div>
+    <p style="margin:8px 0 0"><button type="submit">添加</button></p>
+  </form>
+</div>
+
+<div class="card">
+  <h2>全部备忘（{{ memo_list|length }}）</h2>
+  {% if not memo_list %}<p class="muted">还没有备忘。对设备说“记一下……”就能添加。</p>{% endif %}
+  {% for m in memo_list %}
+  <form method="post" action="/memos/{{ m.id }}" style="border-bottom:1px solid var(--line);padding:10px 0">
+    <div class="row">
+      <label style="flex:1 1 200px">标题<input type="text" name="title" value="{{ m.title }}"></label>
+      <span class="muted" style="flex:0 0 auto;font-size:13px">更新于 {{ m.updated_at[:16].replace('T', ' ') }}</span>
+    </div>
+    <div class="row" style="margin-top:6px"><label style="flex:1 1 100%">内容<textarea name="body" rows="2">{{ m.body }}</textarea></label></div>
+    <p class="actions" style="margin:6px 0 0">
+      <button type="submit" class="ghost">保存</button>
+      <button type="submit" class="danger" formaction="/memos/{{ m.id }}/delete" onclick="return confirm('删除“{{ m.title }}”？')">删除</button>
+    </p>
+  </form>
+  {% endfor %}
+</div>
+{% endblock %}
