@@ -4,12 +4,14 @@
 钩子在 ~/.claude/settings.json：SessionStart、UserPromptSubmit、PostToolUse、Notification、Stop、SessionEnd
 都是后台运行（async）的 curl，把钩子的输入 JSON POST 到 http://127.0.0.1:8780/api/claude/hook?event=…，
 失败也返回 0——后端没开时 Claude Code 不报错、不变慢。后台运行意味着事件可能乱序到达，见 LATE_EVENT_S。
-只记会话 id、项目文件夹名、状态和时间，不存提示词和工具内容。
+只记会话 id、项目文件夹名、状态和时间，不存提示词和工具内容（只看一眼提示词是不是自动发的）。
 
 提醒规则（人在电脑前时不打扰）：
 - 有会话“等你确认”超过 WAITING_NOTIFY_AFTER_S 还没处理 → “xx 在等你确认”。
 - 所有会话都停下来了，其中有一轮干了至少 DONE_NOTIFY_MIN_WORK_S，且停下后 DONE_SETTLE_S 内没有新一轮
   → “所有 Claude Code 会话都做完了”（只有一个会话时说“xx 做完了”）。
+  只算你发消息开始的那一轮（by_user）：会话自己醒过来干的（后台任务做完的 <task-notification>、/loop 定时唤醒、
+  没有提交事件就开始的一轮）做完了不报，所以一件事只说一遍“做完了”，直到你再给它发消息。
 """
 
 from __future__ import annotations
@@ -36,6 +38,8 @@ DONE_SETTLE_S = 8
 LATE_EVENT_S = 5               # Stop 之后这么短时间内到的工具事件当成迟到的（钩子是后台异步发的）
 NOTICE_TTL_S = 30 * 60         # 设备 30 分钟内没取走的提醒就作废
 GENERIC_DIRS = {"server", "src", "app", "backend", "frontend", "firmware", "web", "client", "api", "main"}
+# 自动开始的一轮的“提示词”：<task-notification>、<<autonomous-loop…>>、<scheduled-task> 之类的标签，或者压缩后的续接说明
+AUTO_PROMPT_PREFIXES = ("<", "This session is being continued from a previous conversation")
 
 _lock = threading.Lock()
 
@@ -51,6 +55,7 @@ class Session:
     state_since: float
     updated_at: float
     notified: bool
+    by_user: bool = True   # 这一轮是你发消息开始的（不是会话自己醒过来的）
 
     @property
     def stale(self) -> bool:
@@ -75,7 +80,14 @@ def project_label(cwd: Any) -> str:
 def _row(r: Any) -> Session:
     return Session(id=r["id"], project=r["project"], state=r["state"], message=r["message"],
                    started_at=r["started_at"], turn_started=r["turn_started"], state_since=r["state_since"],
-                   updated_at=r["updated_at"], notified=bool(r["notified"]))
+                   updated_at=r["updated_at"], notified=bool(r["notified"]), by_user=bool(r["by_user"]))
+
+
+def prompt_from_user(prompt: Any) -> bool:
+    """提交事件的提示词是人打的吗？自动开始的一轮（后台任务做完、/loop 定时唤醒）带的是标签。没有提示词当成人打的。"""
+    if not isinstance(prompt, str):
+        return True
+    return not prompt.lstrip().startswith(AUTO_PROMPT_PREFIXES)
 
 
 def sessions(include_hidden: bool = False) -> list[Session]:
@@ -111,15 +123,18 @@ def handle(payload: dict[str, Any], event: str | None = None) -> None:
                             VALUES(?, ?, ?, ?, ?, ?)""", (sid, project_label(payload.get("cwd")), IDLE, now, now, now))
             r = conn.execute("SELECT * FROM claude_sessions WHERE id = ?", (sid,)).fetchone()
         s = _row(r)
-        state, message, turn_started, notified = s.state, s.message, s.turn_started, s.notified
+        state, message, turn_started, notified, by_user = s.state, s.message, s.turn_started, s.notified, s.by_user
         if event == "UserPromptSubmit":
             state, message, turn_started, notified = WORKING, None, now, False
+            by_user = prompt_from_user(payload.get("prompt"))
         elif event in ("PostToolUse", "PostToolUseFailure"):
             if state == DONE and now - s.state_since < LATE_EVENT_S:
                 pass  # 钩子在后台跑，上一轮最后一次工具调用的事件可能比 Stop 晚到：不算新一轮
-            elif state != WORKING:  # 刚批准了权限，或者漏了这一轮的开头
+            elif state == WAITING:  # 刚批准了权限：还是同一轮
                 state, message = WORKING, None
-                turn_started = turn_started if s.state == WAITING and turn_started else now
+                turn_started = turn_started or now
+            elif state != WORKING:  # 没有提交事件就开始了新一轮：会话自己醒过来的（或者漏了开头），做完了不报
+                state, message, turn_started, by_user = WORKING, None, now, False
         elif event == "Notification":
             # 做完以后过一会儿 Claude Code 会提示“在等你输入”，那不算等你确认
             if state in (WORKING, WAITING):
@@ -133,8 +148,8 @@ def handle(payload: dict[str, Any], event: str | None = None) -> None:
             pass  # 只是登记一下（新开 / 恢复 / 清空）
         state_since = now if state != s.state else s.state_since
         conn.execute("""UPDATE claude_sessions SET state = ?, message = ?, turn_started = ?, state_since = ?,
-                        updated_at = ?, notified = ? WHERE id = ?""",
-                     (state, message, turn_started, state_since, now, int(notified), sid))
+                        updated_at = ?, notified = ?, by_user = ? WHERE id = ?""",
+                     (state, message, turn_started, state_since, now, int(notified), int(by_user), sid))
 
 
 # ---------------------------------------------------------------- 提醒
@@ -162,8 +177,8 @@ def check(now: float | None = None) -> str | None:
             return None
         last = _kv_get("claude_done_notice")
         finished = [s for s in all_s if s.state == DONE and s.state_since > last]
-        long_ones = [s for s in finished
-                     if s.turn_started and s.state_since - s.turn_started >= DONE_NOTIFY_MIN_WORK_S]
+        long_ones = [s for s in finished if s.by_user and s.turn_started
+                     and s.state_since - s.turn_started >= DONE_NOTIFY_MIN_WORK_S]
         if not long_ones or now - max(s.state_since for s in finished) < DONE_SETTLE_S:
             return None
         db.cache_put("claude_done_notice", now, "{}")

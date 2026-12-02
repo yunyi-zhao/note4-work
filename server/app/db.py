@@ -127,7 +127,8 @@ CREATE TABLE IF NOT EXISTS claude_sessions (   -- 这台电脑上的 Claude Code
     turn_started REAL,                  -- 这一轮开始干活的时刻
     state_since REAL NOT NULL,
     updated_at REAL NOT NULL,           -- 最后一个事件
-    notified INTEGER NOT NULL DEFAULT 0 -- 这次“等你确认”已经提醒过
+    notified INTEGER NOT NULL DEFAULT 0, -- 这次“等你确认”已经提醒过
+    by_user INTEGER NOT NULL DEFAULT 0   -- 这一轮是你发消息开始的（会话自己醒过来干的做完了不报）
 );
 
 CREATE TABLE IF NOT EXISTS notices (   -- 推给设备的提醒：设备取走后显示对应页面、响一声并朗读
@@ -157,6 +158,7 @@ CREATE TABLE IF NOT EXISTS research (   -- 交给 Claude Sonnet 联网查的问�
 MIGRATIONS = (
     "ALTER TABLE devices ADD COLUMN ssid TEXT",
     "ALTER TABLE todos ADD COLUMN last_done TEXT",  # 重复待办最近完成的是哪一次（日期），见 todos.complete
+    "ALTER TABLE claude_sessions ADD COLUMN by_user INTEGER NOT NULL DEFAULT 0",  # 见 claude_watch.check
 )
 
 
