@@ -61,7 +61,7 @@ code { background:var(--bg); padding:1px 5px; border-radius:4px; }
   <span class="muted hide-sm">{{ now_text }}</span>
   <nav>
     {% for key, label, href in [("home","总览","/"),("todos","待办","/todos"),("memos","备忘录","/memos"),("fridge","冰箱","/fridge"),("pair","配对设备","/pair"),("settings","设置","/settings")] %}
-    {% if not (work and key == "fridge") and not (not work and key == "pair") %}
+    {% if not (not work and key == "pair") %}
     <a href="{{ href }}" class="{{ 'active' if tab == key else '' }}">{{ label }}</a>
     {% endif %}
     {% endfor %}

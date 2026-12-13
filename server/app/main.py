@@ -18,7 +18,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from . import app_api, claude_watch, db, device_api, netinfo, ota, research, weather, web
+from . import app_api, claude_watch, db, device_api, netinfo, offline, ota, receipt_web, research, weather, web
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("fridge")
@@ -39,11 +39,13 @@ async def lifespan(app: FastAPI):
     except (OSError, ValueError) as exc:
         log.warning("bundled firmware not published: %s", exc)
     research.mark_interrupted()  # 上次没查完的联网查询（线程已经没了）
+    receipt_web.mark_interrupted()  # 上次没核对完的小票
     if os.environ.get("FRIDGE_NO_MDNS") != "1":
         netinfo.start_mdns(PORT)
     if os.environ.get("FRIDGE_NO_BACKGROUND") != "1":
         weather.start_refresher()  # 天气提前刷新，语音问答不用现场等
         claude_watch.start_checker()  # Claude Code 做完 / 等你确认时给设备发提醒
+        offline.font_pack(wait=False)  # 设备离线时用的中文字库：第一次要画一秒左右，提前在后台画好
     log.info("profile: %s, mDNS name: %s.local", db.profile(), netinfo.mdns_host())
     log.info("web (this PC):  http://127.0.0.1:%d", PORT)
     log.info("phone / NFC:    %s/?t=%s", netinfo.base_url(PORT), token)

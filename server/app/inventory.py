@@ -135,6 +135,7 @@ class ItemOp(BaseModel):
 class ApplyResult:
     changes: list[str] = field(default_factory=list)  # 给屏幕和网页看的简短描述
     skipped: list[str] = field(default_factory=list)
+    created: dict[int, int] = field(default_factory=dict)  # 第几个改动 → 新建（或改了时间）的 id（离线补交对提醒、小票撤销用）
 
 
 def _valid_date(s: str | None) -> str | None:
@@ -157,7 +158,7 @@ def apply_ops(ops: Iterable[ItemOp]) -> ApplyResult:
     result = ApplyResult()
     stamp = db.now_iso()
     with db.connect() as conn:
-        for op in ops:
+        for i, op in enumerate(ops):
             name = (op.name or "").strip()[:40]
             location = op.location if op.location in LOCATIONS else None
             expires = _valid_date(op.expires_on)
@@ -168,13 +169,14 @@ def apply_ops(ops: Iterable[ItemOp]) -> ApplyResult:
                 if not name:
                     result.skipped.append("缺少名称的新增")
                     continue
-                conn.execute(
+                cur = conn.execute(
                     """INSERT INTO items(name, quantity, unit, location, added_on, expires_on,
                        expiry_estimated, note, status, updated_at)
                        VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)""",
                     (name, qty, unit, location or "冷藏", today().isoformat(), expires,
                      int(bool(op.expiry_estimated and expires)), op.note, stamp),
                 )
+                result.created[i] = int(cur.lastrowid)
                 q = f" ×{qty:g}{unit or ''}" if qty is not None else ""
                 when = _fmt_date(expires, op.expiry_estimated)
                 result.changes.append(f"+ {name}{q}" + (f" · {when}" if when else ""))

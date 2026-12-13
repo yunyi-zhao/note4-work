@@ -435,7 +435,8 @@ def render_voice(view: VoiceView, status: DeviceStatus) -> Image.Image:
 
 def render_alarm(title: str, at: datetime, kind: str, status: DeviceStatus, ring: int = 0,
                  repeat_minutes: int = 0) -> Image.Image:
-    """ring：没人确认、第几次再响（0 = 第一次）；repeat_minutes：不按键的话几分钟后再响（0 = 不再响）。"""
+    """ring：没人确认、第几次再响（0 = 第一次）；repeat_minutes：不按键的话几分钟后再响（0 = 不再响：
+    再响过的最后一次写明“先不响了”）。"""
     img, draw = new_canvas()
     draw.rectangle((0, 0, W - 1, 64), fill=BLACK)
     head = "计时结束" if kind == "timer" else (f"第 {ring + 1} 次提醒" if ring else "提醒")
@@ -456,8 +457,9 @@ def render_alarm(title: str, at: datetime, kind: str, status: DeviceStatus, ring
         hint = "按任意键关闭"
     else:
         hint = "圆键 完成    ▼ 稍后提醒    ▲ 关闭"
-        if repeat_minutes:
-            note = f"不按键确认的话，{repeat_minutes} 分钟后再提醒"
+        note = (f"不按键确认的话，{repeat_minutes} 分钟后再提醒" if repeat_minutes else
+                "这是最后一次，不确认就先不响了（待办还在）" if ring else "")
+        if note:
             fn = font("regular", 16)
             draw.text(((W - text_w(draw, note, fn)) // 2, 226), note, font=fn, fill=BLACK)
     draw.line((0, 250, W - 1, 250), fill=BLACK)

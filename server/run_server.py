@@ -10,6 +10,7 @@ Windows 是“启动”文件夹里的快捷方式（pythonw，不开窗口）�
 from __future__ import annotations
 
 import os
+import site
 import socket
 import sys
 from pathlib import Path
@@ -27,6 +28,10 @@ def _port_busy(port: int) -> bool:
 def main() -> int:
     os.chdir(ROOT)
     sys.path.insert(0, str(ROOT))
+    addons = ROOT.parent / "addons"  # Windows：install_agent_sdk.ps1 装的 Claude Agent SDK（拍小票核对超市网站用）
+    if addons.is_dir():
+        # addsitedir 放在最后（和自带的包重复的用自带的），还会处理 .pth（pywin32 靠它找 DLL，mcp 要用）
+        site.addsitedir(str(addons))
     os.environ.setdefault("FRIDGE_PROFILE", "work")
     port = int(os.environ.get("FRIDGE_PORT", "8780"))
     if "--port" in sys.argv[1:-1]:

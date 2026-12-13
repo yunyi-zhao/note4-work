@@ -95,6 +95,8 @@ class Outcome:
     error: bool = False
     usage: dict[str, int] = field(default_factory=dict)  # AI 用了多少 token（排查慢 / 贵用）
     escalate: str | None = None  # 要交给联网助手查的任务
+    todo_ids: dict[int, int] = field(default_factory=dict)  # 第几个待办改动 → 新建的待办 id
+    timer_id: int | None = None   # 新开的计时
 
 
 def _recent_conversation() -> list[tuple[str, str]]:
@@ -107,23 +109,34 @@ def _recent_conversation() -> list[tuple[str, str]]:
 
 def remember(role: str, text: str) -> None:
     with db.connect() as conn:
-        conn.execute("INSERT INTO conversation(at, role, text) VALUES(?, ?, ?)", (time.time(), role, text))
+        conn.execute("INSERT INTO conversation(at, role, text) VALUES(?, ?, ?)", (clock.epoch(), role, text))
         conn.execute("DELETE FROM conversation WHERE at < ?", (time.time() - 86400,))
 
 
-def build_context(transcript: str, allow_claude: bool = False) -> str:
-    now = clock.now()
-    timer = timers.active()
-    lines = [
-        f"现在：{now.strftime('%Y-%m-%d %H:%M')}（{clock.weekday_cn(now.date())}），时区 {clock.tz_name()}，"
-        f"{clock.lunar_text(now.date())}",
-        f"天气（天气地点：{weather.current_place().name if weather.current_place() else '未设置'}，"
-        f"只有这一个地方的数据）：{weather.summary_for_prompt(weather.forecast())}",
+def weather_line(forecast: weather.Weather | None) -> str:
+    place = weather.current_place()
+    return (f"天气（天气地点：{place.name if place else '未设置'}，"
+            f"只有这一个地方的数据）：{weather.summary_for_prompt(forecast)}")
+
+
+def data_lines() -> list[str]:
+    """冰箱、待办、备忘、计时（天气另算：离线包要单独处理它，见 offline.py）。"""
+    return [
         (f"冰箱库存：{json.dumps(inventory.snapshot_for_prompt(inventory.list_items()), ensure_ascii=False)}"
          if db.profile() != "work" else "冰箱：这台设备没有冰箱功能"),
         f"待办：{json.dumps([t.to_prompt() for t in todos.list_open()], ensure_ascii=False)}",
         f"备忘录：{json.dumps(memos.for_prompt(), ensure_ascii=False)}",
-        f"计时：{timers.status_text(timer) or '无'}",
+        f"计时：{timers.status_text(timers.active()) or '无'}",
+    ]
+
+
+def build_context(transcript: str, allow_claude: bool = False) -> str:
+    now = clock.now()
+    lines = [
+        f"现在：{now.strftime('%Y-%m-%d %H:%M')}（{clock.weekday_cn(now.date())}），时区 {clock.tz_name()}，"
+        f"{clock.lunar_text(now.date())}",
+        weather_line(weather.forecast()),
+        *data_lines(),
         claude_launch.prompt_line(allow_claude),
     ]
     convo = _recent_conversation()
@@ -137,19 +150,24 @@ def run(transcript: str, allow_claude: bool = False) -> Outcome:
     """文字指令 → AI → 执行改动。失败时 Outcome.error=True，reply 是可展示的错误。
 
     allow_claude：这条指令能不能开 Claude Code 会话（设备语音、本机网页可以；局域网里的手机网页不行）。"""
-    out = Outcome()
     try:
         result, model = llm.structured(system_prompt(), build_context(transcript, allow_claude), AssistantResult)
     except llm.LLMError as exc:
-        out.reply, out.error = str(exc), True
-        return out
-    finally:
-        out.usage = llm.take_usage()
-    out.model = model
-    for applied in (inventory.apply_ops(result.fridge), todos.apply_ops(result.todos),
-                    memos.apply_ops(result.memos), timers.apply(result.timer)):
-        out.changes += applied.changes
-        out.skipped += applied.skipped
+        return Outcome(reply=str(exc), error=True, usage=llm.take_usage())
+    out = execute(result, transcript, allow_claude)
+    out.model, out.usage = model, llm.take_usage()
+    return out
+
+
+def execute(result: AssistantResult, transcript: str, allow_claude: bool = False) -> Outcome:
+    """执行 AI 给出的改动（在线时 run() 调它；设备离线时自己调 AI 的结果，补交时 offline.replay() 调它）。"""
+    out = Outcome()
+    applied = [inventory.apply_ops(result.fridge), todos.apply_ops(result.todos),
+               memos.apply_ops(result.memos), timers.apply(result.timer)]
+    out.todo_ids, out.timer_id = applied[1].created, applied[3].created.get(0)
+    for a in applied:
+        out.changes += a.changes
+        out.skipped += a.skipped
     if result.weather_place:
         place = weather.set_place_by_query(result.weather_place)
         if place:

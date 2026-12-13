@@ -3,9 +3,10 @@
 每个提醒有稳定的 id（同一条重复待办的每一次都不同）。设备响铃后回报 done / snooze / dismiss，
 回报过的 id 不会再出现在列表里。
 
-没人按键（60 秒后自己停了）的待办提醒，设备每隔 alarm_repeat_minutes（默认 5）分钟再响一次，直到按键确认、
-说“做完了”、在网页 / 小程序里勾掉，或者过了 GRACE_S（60 分钟，和重复待办自动推到下一次一致）。
+没人按键（60 秒后自己停了）的待办提醒，设备每隔 alarm_repeat_minutes（默认 5）分钟再响一次，一共最多响
+alarm_max_rings（默认 3）次；还没人确认就先不响了（待办留着）。按键确认、说“做完了”、在网页 / 小程序里勾掉的不再响。
 再响之前设备先同步一次，已经确认掉的就不响了。计时器只响一次。
+2026-12-05 以前没有次数限制，一直响到过点 60 分钟（每 5 分钟一次，最多 13 次），用户嫌太烦。
 """
 
 from __future__ import annotations
@@ -23,6 +24,22 @@ GRACE_S = int(todos.MISSED_GRACE.total_seconds())
 def repeat_minutes() -> int:
     """没确认的提醒每隔几分钟再响；0 = 只响一次。"""
     return max(0, min(60, db.get_int_setting("alarm_repeat_minutes", 5)))
+
+
+def max_rings() -> int:
+    """没确认的待办提醒一共最多响几次（含第一次）。"""
+    return max(1, min(12, db.get_int_setting("alarm_max_rings", 3)))
+
+
+def repeat_window_s() -> int:
+    """设备最多再响到过点多久（/config 的 alarm_repeat_window_s）：设备在 过点 + n × 间隔 ≤ 过点 + 这个值 时才再响，
+    所以 (最多次数 - 1) × 间隔 正好是最多响这么多次。固件不用改。"""
+    return min(GRACE_S, repeat_minutes() * 60 * (max_rings() - 1))
+
+
+def is_last_ring(ring: int) -> bool:
+    """第 ring 次再响（0 = 第一次）之后还会不会再响。"""
+    return repeat_minutes() == 0 or ring + 1 >= max_rings()
 
 
 @dataclass
@@ -81,7 +98,8 @@ def note_rang(alarm_id: str, ring: int = 0) -> None:
         return
     when = a.local().strftime("%H:%M")
     if ring:
-        text = f"再次响铃：{a.title}（{when}，第 {ring + 1} 次，前面都没人确认）"
+        last = "；这是最后一次，再不确认就先不响了" if is_last_ring(ring) else ""
+        text = f"再次响铃：{a.title}（{when}，第 {ring + 1} 次，前面都没人确认{last}）"
     else:
         late = clock.now().timestamp() - a.at
         text = f"响铃：{a.title}（{when}{f'，晚了 {int(late // 60)} 分钟' if late >= 120 else ''}）"
@@ -100,6 +118,12 @@ def ack(alarm_id: str, action: str) -> str:
     if action not in ("done", "snooze", "dismiss"):
         action = "dismiss"
     with db.connect() as conn:
+        if alarm_id.startswith("off-"):
+            # 设备离线时自己加的提醒（offline.py）：补交那句话时记下了它对应的真实提醒
+            row = conn.execute("SELECT alarm_id FROM offline_alarms WHERE off_id = ?", (alarm_id,)).fetchone()
+            if row is None:
+                return "已关闭"
+            alarm_id = row["alarm_id"]
         conn.execute("INSERT OR REPLACE INTO alarm_acks(alarm_id, action, at) VALUES(?, ?, ?)",
                      (alarm_id, action, db.now_iso()))
     parts = alarm_id.split("-")

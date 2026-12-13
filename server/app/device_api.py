@@ -19,6 +19,9 @@
                                             done/error 时语音结果页（view=voice）换成查询结果，并记为已送达
   GET  /api/device/task/{id}/audio          查询结果的朗读（16 kHz，后台提前合成，没好就等）
   GET  /api/device/firmware/{version}       无线更新用的固件 .bin（/config 的 "ota" 里给出地址、大小、SHA-256；见 ota.py）
+  GET  /api/device/offline/kit              离线包（电脑不在线时设备直连 DeepSeek 要用的 key、提示词、数据快照；见 offline.py）
+  GET  /api/device/offline/font             设备自己画中文用的字库（GB2312，16 / 20 px）
+  POST /api/device/offline/sync             {"items": [{"id","t","text","result"}]} 补交离线时说的话，返回 {"applied": [id…]}
 
 /voice 的返回里有 "task" 时表示问题交给了联网查询：设备先显示“我查一下”，再每隔 poll_ms 问一次 /task/{id}，
 最多等 wait_s 秒；等不到就算了，结果会在下次 /config 的 "result" 里补送。
@@ -37,10 +40,11 @@ from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from . import (alarms, audio, claude_screen, claude_watch, clock, db, deepseek, netinfo, nfc, ota, pages, render,
-               research, screens, voice)
+from . import (alarms, audio, claude_screen, claude_watch, clock, db, deepseek, netinfo, nfc, offline, ota, pages,
+               render, research, screens, voice)
 
 log = logging.getLogger("fridge.device")
 router = APIRouter(prefix="/api/device")
@@ -110,7 +114,8 @@ def render_frame(device_id: str, screen: int, view: str | None, alarm_id: str | 
             title, at, kind = "提醒", clock.now(), "todo"
         else:
             title, at, kind = a.title, a.local(), a.kind
-        return (render.frame_bytes(screens.render_alarm(title, at, kind, st, ring, alarms.repeat_minutes())),
+        again = 0 if alarms.is_last_ring(ring) else alarms.repeat_minutes()  # 最后一次：不说“几分钟后再提醒”
+        return (render.frame_bytes(screens.render_alarm(title, at, kind, st, ring, again)),
                 {"X-View": "alarm"})
     r = pages.render_screen(screen, st)
     headers = {"X-View": "screen", "X-Screen": str(r.index), "X-Screens": str(r.total), "X-Page": r.page,
@@ -137,16 +142,52 @@ def config(request: Request, device_id: str = Depends(device_context)) -> JSONRe
         "tz_name": clock.tz_name(),
         "clock_24h": clock.use_24h(),
         "clock_minutes": db.get_int_setting("clock_minutes", 1),
-        # 待办提醒没人按键确认：每隔这么久再响，直到过点这么久（alarms.py）
+        # 待办提醒没人按键确认：每隔这么久再响，最多再响到过点这么久（= (最多次数 - 1) × 间隔，见 alarms.py）
         "alarm_repeat_s": alarms.repeat_minutes() * 60,
-        "alarm_repeat_window_s": alarms.GRACE_S,
+        "alarm_repeat_window_s": alarms.repeat_window_s(),
         "glyph_hash": render.frame_hash(glyphs),
         "server_time": int(time.time()),
         # 设备睡着时查好的联网结果 / Claude Code 提醒：去 /task/{id} 取（提醒优先）
         "result": _pending_result(device_id),
         # 控制台推送了比设备上新的固件：{"version", "size", "sha256", "url"}，设备下载后装进另一个程序槽
         "ota": ota.offer_for(fw),
+        # 电脑不在线时设备自己干活（offline.py）：离线包版本（null = 没开离线模式，设备删掉存着的）和中文字库版本
+        "offline": _offline_version(),
+        "font": offline.font_hash(),
     }, headers=_time_headers())
+
+
+def _offline_version() -> dict[str, str] | None:
+    v = offline.kit_version()
+    return {"v": v} if v else None
+
+
+@router.get("/offline/kit")
+def offline_kit(device_id: str = Depends(device_context)) -> JSONResponse:
+    """离线包：DeepSeek key、提示词、数据快照、页面列表（见 offline.py）。没开离线模式时 404。"""
+    body = offline.kit()
+    if body is None:
+        raise HTTPException(status_code=404, detail="offline mode is off")
+    db.log_event("device", None, f"离线包已送到设备（{body['v']}）", {"device": device_id})
+    return JSONResponse(body, headers=_time_headers())
+
+
+@router.get("/offline/font")
+def offline_font(device_id: str = Depends(device_context)) -> Response:
+    data = offline.font_pack()
+    return Response(content=data, media_type="application/octet-stream",
+                    headers={"X-Font-Hash": render.frame_hash(data), **_time_headers()})
+
+
+class OfflineSync(BaseModel):
+    items: list[offline.OfflineItem] = Field(default_factory=list, max_length=200)
+
+
+@router.post("/offline/sync")
+def offline_sync(body: OfflineSync, device_id: str = Depends(device_context)) -> JSONResponse:
+    """设备离线时说的话：按先后补执行。返回执行过的条目 id（设备删掉这些），以及最新的离线包版本。"""
+    done = offline.replay(device_id, body.items)
+    return JSONResponse({"applied": done, "offline": _offline_version()}, headers=_time_headers())
 
 
 @router.get("/firmware/{version}")
@@ -205,7 +246,8 @@ def patch(kind: str, device_id: str = Depends(device_context)) -> Response:
 
 @router.get("/alarms")
 def list_alarms(device_id: str = Depends(device_context)) -> JSONResponse:
-    items = [{"id": a.id, "at": int(a.at), "kind": a.kind} for a in alarms.upcoming()]
+    # title：电脑不在线时设备自己画提醒页、自己合成朗读用
+    items = [{"id": a.id, "at": int(a.at), "kind": a.kind, "title": a.title} for a in alarms.upcoming()]
     return JSONResponse({"now": int(time.time()), "alarms": items}, headers=_time_headers())
 
 

@@ -5,6 +5,10 @@
 
 from __future__ import annotations
 
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date, datetime, timedelta
 from functools import lru_cache
 from importlib import resources
@@ -39,8 +43,28 @@ def tz() -> ZoneInfo:
     return ZoneInfo(tz_name())
 
 
+_AT: ContextVar[float | None] = ContextVar("clock_at", default=None)
+
+
+@contextmanager
+def at(epoch_s: float) -> Iterator[None]:
+    """在这段代码里把“现在”当成 epoch_s：补执行设备离线时说的话，按说话那一刻算日期、计时（见 offline.py）。"""
+    token = _AT.set(float(epoch_s))
+    try:
+        yield
+    finally:
+        _AT.reset(token)
+
+
+def epoch() -> float:
+    """现在的 epoch 秒（在 at() 里面就是那个时刻）。"""
+    t = _AT.get()
+    return t if t is not None else time.time()
+
+
 def now() -> datetime:
-    return datetime.now(tz())
+    t = _AT.get()
+    return datetime.fromtimestamp(t, tz()) if t is not None else datetime.now(tz())
 
 
 def today() -> date:

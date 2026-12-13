@@ -3,7 +3,7 @@
 - 有日期 + 时间 + remind 的待办会在设备上响铃；只有日期的显示在“今天 / 明天”里，不响铃。
 - 重复（每天 / 工作日 / 每周 / 每月 / 每年）：完成一次就推到下一次；错过且没人确认的，
   超过 60 分钟（稍后提醒的从稍后的时间算）也自动推到下一次，不会越积越多。这 60 分钟里设备每隔几分钟再响一次
-  （alarm_repeat_minutes，见 alarms.py），直到有人按键确认。
+  （alarm_repeat_minutes，见 alarms.py），一共最多响 alarm_max_rings（默认 3）次，还没人确认就先不响了。
   自动推过去以后再说“做完了”，算刚过去的那一次，不会把下一次也跳过（见 complete）。
 """
 
@@ -417,13 +417,14 @@ def _find(conn_rows: list[Any], op: TodoOp) -> Todo | None:
 
 def apply_ops(ops: Iterable[TodoOp]) -> ApplyResult:
     result = ApplyResult()
-    for op in ops:
+    for i, op in enumerate(ops):
         if op.action == "add":
             title = (op.title or "").strip()
             if not title:
                 result.skipped.append("缺少内容的待办")
                 continue
             tid = add(title, op.due_date, op.due_time, op.remind, op.repeat, op.note)
+            result.created[i] = tid
             t = get(tid)
             when = t.due_text() if t else ""
             bell = " 🔔" if t and t.remind else ""
@@ -454,6 +455,7 @@ def apply_ops(ops: Iterable[TodoOp]) -> ApplyResult:
             if op.note is not None:
                 fields["note"] = op.note
             update(t.id, **fields)
+            result.created[i] = t.id  # 改了时间的提醒：设备离线时按新时间响过，补交后对得上（offline.py）
             nt = get(t.id)
             result.changes.append(f"✎ 待办 {nt.title if nt else t.title}" + (f" · {nt.due_text()}" if nt else ""))
     return result

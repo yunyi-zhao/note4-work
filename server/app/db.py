@@ -152,6 +152,33 @@ CREATE TABLE IF NOT EXISTS research (   -- 交给 Claude Sonnet 联网查的问�
     finished_at TEXT,
     delivered INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS offline_items (   -- 设备离线时说的话，补交后执行过的（同一条只执行一次，见 offline.py）
+    id TEXT PRIMARY KEY,
+    device TEXT,
+    spoken_at REAL NOT NULL,
+    applied_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS offline_alarms (  -- 设备给离线新加的提醒起的 id → 补交后真实的提醒 id
+    off_id TEXT PRIMARY KEY,
+    alarm_id TEXT NOT NULL,
+    at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS receipts (   -- 上传的超市小票（见 receipts.py）
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    store TEXT,
+    purchased_on TEXT,                  -- 算保质期用的购买日（小票上没有就是上传那天）
+    photos INTEGER NOT NULL,
+    model TEXT,
+    result TEXT NOT NULL,               -- JSON：Claude 读出来的（放进去的、没放的和原因、拿不准的）
+    item_ids TEXT NOT NULL,             -- JSON：加进库存的物品 id，和 result.items 一一对应（撤销用）
+    detail TEXT,                        -- JSON：用时、token
+    undone_at TEXT,
+    web TEXT                            -- JSON：用 Chrome 核对超市网站的进度和结果（见 receipt_web.py）
+);
 """
 
 # 老数据库补列（CREATE TABLE IF NOT EXISTS 不会给已有的表加列）
@@ -159,6 +186,7 @@ MIGRATIONS = (
     "ALTER TABLE devices ADD COLUMN ssid TEXT",
     "ALTER TABLE todos ADD COLUMN last_done TEXT",  # 重复待办最近完成的是哪一次（日期），见 todos.complete
     "ALTER TABLE claude_sessions ADD COLUMN by_user INTEGER NOT NULL DEFAULT 0",  # 见 claude_watch.check
+    "ALTER TABLE receipts ADD COLUMN web TEXT",  # 2026-12-13 小票核对超市网站
 )
 
 
@@ -213,6 +241,9 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "claude_launch_enabled": "1",       # 语音“去 xx 项目里做 …”在这台电脑上开 Claude Code 会话（claude_launch.py）
     "claude_projects_dir": "",          # 能开会话的项目文件夹；留空 = 这个仓库所在的文件夹（My Projects）
     "tts_voice": "stella",
+    "receipt_web_check": "1",           # 小票读完后用这台电脑的 Chrome 去超市网站核对存放和保质期（receipt_web.py）
+    "offline_enabled": "1",             # 电脑（后端）不在线时设备直连 DeepSeek 继续听说（offline.py）；要把 key 存进设备
+    "offline_deepseek_key": "",         # 设备离线时用的 DeepSeek key；留空 = 用上面那个（可以给设备单独开一个限额的）
     "warn_days": "3",
     "sleep_seconds": "900",             # 设备用电池时多久联网同步一次（网页上新加的提醒最多晚这么久才到设备）
     "public_host": "",                  # 设备 / 手机访问用的地址，留空则自动用本机局域网 IP
@@ -225,7 +256,8 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "pages": "home,claude,todos,fridge,memos,weather",
     "clock_minutes": "1",               # 首页时钟多久走一次（分钟）；0 = 不走时
     "snooze_minutes": "10",
-    "alarm_repeat_minutes": "5",        # 提醒没人按键确认：每隔几分钟再响一次（最多到过点 60 分钟）；0 = 只响一次
+    "alarm_repeat_minutes": "5",        # 提醒没人按键确认：每隔几分钟再响一次；0 = 只响一次
+    "alarm_max_rings": "3",             # 没人确认的提醒一共最多响几次（含第一次），之后先不响了（待办留着）
     "pomodoro_last_break": "0",         # 番茄钟最后一轮后是否也休息
     "profile": "home",                  # home = 家里（冰箱那台）；work = 工作版（装在被监控的那台电脑上，见 README）
     "mdns_name": "",                    # 设备按这个名字找后端（.local）；留空 = 家里 note4-fridge，工作版 note4-<电脑名>
@@ -237,7 +269,7 @@ WORK_DEFAULTS: dict[str, str] = {
     "pages": "home,claude,plan,todos,memos",
 }
 
-SECRET_KEYS = {"anthropic_api_key", "deepseek_api_key", "device_token"}
+SECRET_KEYS = {"anthropic_api_key", "deepseek_api_key", "offline_deepseek_key", "device_token"}
 
 
 def get_setting(key: str) -> str:

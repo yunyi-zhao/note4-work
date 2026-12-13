@@ -13,6 +13,7 @@
   GET    /api/app/todos | POST /api/app/todos | PUT/DELETE /api/app/todos/{id} | POST …/{id}/complete
   GET    /api/app/memos | POST /api/app/memos | PUT/DELETE /api/app/memos/{id}
   GET    /api/app/items | POST /api/app/items | PUT/DELETE /api/app/items/{id} | POST …/{id}/consume
+  POST   /api/app/receipts       {photos}    拍小票入库（base64 照片，Claude Sonnet 读，一两分钟）| POST …/{id}/undo
   GET    /api/app/settings | PUT …/settings/ai | …/settings/general | …/settings/pages | …/settings/weather
   DELETE /api/app/settings/key/{name}        清除 API key
   POST   /api/app/settings/test-ai
@@ -24,6 +25,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import hmac
 import re
@@ -35,7 +38,8 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from . import (alarms, claude_launch, clock, db, device_api, inventory, llm, memos, ota, pages, render, research,
+from . import (alarms, claude_launch, clock, db, device_api, inventory, llm, memos, ota, pages, receipts, render,
+               research,
                screens, timers, todos, voice, weather)
 from .inventory import LOCATIONS, ItemOp, days_text
 
@@ -43,7 +47,7 @@ API_VERSION = 1
 EFFORTS = ("low", "medium", "high")
 VOICES = {"stella": "海星（女声）", "tide": "暗潮（男声）"}
 SOURCES = {"voice": "语音", "web": "网页", "web-text": "文字", "app-text": "小程序", "app": "小程序",
-           "alarm": "提醒", "research": "联网", "claude": "Claude", "ota": "更新"}
+           "alarm": "提醒", "research": "联网", "claude": "Claude", "ota": "更新", "receipt": "小票"}
 _DEVICE_ID_RE = re.compile(r"^note4-([0-9a-f]{6})$")
 
 
@@ -373,6 +377,32 @@ def delete_item(item_id: int) -> dict[str, Any]:
     return _ok("已删除")
 
 
+class ReceiptIn(BaseModel):
+    photos: list[str] = Field(min_length=1, max_length=receipts.MAX_PHOTOS)  # base64 的 JPEG / PNG
+
+
+@router.post("/receipts")
+async def upload_receipt(body: ReceiptIn) -> dict[str, Any]:
+    """小程序拍小票：Claude Sonnet 读完直接加进库存（一两分钟）。"""
+    try:
+        datas = [base64.b64decode(p.split(",", 1)[-1], validate=False) for p in body.photos]
+    except (ValueError, binascii.Error):
+        raise HTTPException(status_code=422, detail="照片数据不对") from None
+    try:
+        rec = await run_in_threadpool(receipts.process, datas)
+    except (receipts.ReceiptError, llm.LLMError) as exc:
+        return {"ok": False, "message": str(exc)}
+    return {"ok": True, "message": rec.message(), "receipt": rec.to_dict()}
+
+
+@router.post("/receipts/{receipt_id}/undo")
+def undo_receipt(receipt_id: int) -> dict[str, Any]:
+    n = receipts.undo(receipt_id)
+    if n < 0:
+        raise HTTPException(status_code=404, detail="这张小票已经撤销过了")
+    return _ok(f"已撤销，删掉了 {n} 样")
+
+
 # ---------------------------------------------------------------- 设置
 
 @router.get("/settings")
@@ -387,6 +417,7 @@ def get_settings() -> dict[str, Any]:
             "effort": db.get_setting("claude_effort"), "efforts": list(EFFORTS),
             "research_enabled": research.enabled(), "research_effort": db.get_setting("research_effort"),
             "claude_launch_enabled": claude_launch.enabled(),
+            "offline_enabled": db.get_setting("offline_enabled") != "0",  # 电脑不在线时设备直连 DeepSeek（offline.py）
             "anthropic_status": _mask(db.get_setting("anthropic_api_key")),
             "deepseek_status": _mask(db.get_setting("deepseek_api_key")),
             "voice": db.get_setting("tts_voice"), "voices": _opts(VOICES),
@@ -412,6 +443,7 @@ class AiIn(BaseModel):
     research_enabled: bool | None = None
     research_effort: str | None = None
     claude_launch_enabled: bool | None = None
+    offline_enabled: bool | None = None
     voice: str | None = None
     anthropic_api_key: str | None = Field(default=None, max_length=300)
     deepseek_api_key: str | None = Field(default=None, max_length=300)
@@ -433,6 +465,8 @@ def save_ai(body: AiIn) -> dict[str, Any]:
         db.set_setting("research_enabled", "1" if body.research_enabled else "0")
     if body.claude_launch_enabled is not None:
         db.set_setting("claude_launch_enabled", "1" if body.claude_launch_enabled else "0")
+    if body.offline_enabled is not None:
+        db.set_setting("offline_enabled", "1" if body.offline_enabled else "0")
     if body.voice in VOICES:
         db.set_setting("tts_voice", body.voice)
     for key in ("anthropic_api_key", "deepseek_api_key"):

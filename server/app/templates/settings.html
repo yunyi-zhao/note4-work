@@ -21,6 +21,16 @@
       <input type="password" name="deepseek_api_key" autocomplete="off" placeholder="sk-…，留空不修改"></label>
   </div>
   <div class="row" style="margin-top:10px">
+    <label>电脑不在线时<select name="offline_enabled"><option value="1" {% if offline_enabled %}selected{% endif %}>设备直连 DeepSeek，照常听说</option><option value="" {% if not offline_enabled %}selected{% endif %}>设备只走时、响铃</option></select></label>
+    <label style="flex:1 1 300px">设备离线时用的 DeepSeek key（可以不填）　<b>{{ offline_key_status }}</b>
+      <input type="password" name="offline_deepseek_key" autocomplete="off" placeholder="留空 = 用上面那个；建议单独开一个限额的"></label>
+  </div>
+  <p class="muted" style="font-size:13px">这台电脑关机、睡眠或者后端没开时，设备自己连 DeepSeek 识别、理解、朗读：能问答、加提醒 / 待办 / 备忘、开计时（到点照样响），翻页看的是电脑最后一次在线时的页面，页脚写着“电脑离线”。离线时说的话存在设备上，电脑开了以后自动补上；要联网查的问题等电脑开了再查（2 小时内的），开 Claude Code 只能等电脑开着。<b>为此 DeepSeek key 会存进设备的 flash</b>，拿到设备的人插上 USB 能读出来，所以建议给设备单独开一个限额的 key 填在这里。选“只走时、响铃”后，设备下次同步时删掉存着的 key。</p>
+  <div class="row" style="margin-top:10px">
+    <label>拍小票入库后<select name="receipt_web_check"><option value="1" {% if receipt_web_check %}selected{% endif %}>用 Chrome 去超市网站核对</option><option value="" {% if not receipt_web_check %}selected{% endif %}>只看小票估</option></select></label>
+  </div>
+  <p class="muted" style="font-size:13px">小票读完先按小票估的放进库存，然后在后台开一个 Claude Code 会话，用这台电脑上的 Chrome（Claude in Chrome 扩展）去那家超市的网站（Sainsbury's、Tesco、Waitrose、Asda、Morrisons、Ocado）查每样东西怎么存放、能放多久，再改库存里的位置和到期日。只读网页、只开这家超市的网址。要开着 Chrome、Claude 扩展登录着；这一步用的是这台电脑 Claude Code 的 claude.ai 登录额度（Chrome 扩展只认这个），不是上面的 Anthropic key。</p>
+  <div class="row" style="margin-top:10px">
     <label style="flex:1 1 420px">Claude Code 项目文件夹（语音只能让它去这个文件夹下面的一级文件夹里干活）
       <input type="text" name="claude_projects_dir" value="{{ claude_projects_dir }}" placeholder="留空 = {{ claude_projects_default }}"></label>
   </div>
@@ -68,6 +78,7 @@
     <label>冰箱提前几天提醒<input type="number" name="warn_days" min="0" max="30" value="{{ s.warn_days }}"></label>
     <label>稍后提醒（分钟）<input type="number" name="snooze_minutes" min="1" max="120" value="{{ s.snooze_minutes }}"></label>
     <label>没确认时每隔几分钟再响（0=只响一次）<input type="number" name="alarm_repeat_minutes" min="0" max="60" value="{{ s.alarm_repeat_minutes }}"></label>
+    <label>没确认时一共最多响几次<input type="number" name="alarm_max_rings" min="1" max="12" value="{{ s.alarm_max_rings }}"></label>
   </div>
   <div class="row" style="margin-top:10px">
     <label>用电池时多久联网同步一次（秒）<input type="number" name="sleep_seconds" min="300" max="86400" value="{{ s.sleep_seconds }}"></label>
@@ -115,5 +126,6 @@ function drop(e, box) {
   <p class="muted" style="font-size:13px">生成固件配置：在 server 目录运行 <code>.venv\Scripts\python -m app.firmware_config C:\dev\note4\fridge-firmware</code>，Wi-Fi 名称和密码需要你自己填。</p>
   <form method="post" action="/settings/clear/anthropic_api_key" style="display:inline"><button class="danger" type="submit">清除 Anthropic key</button></form>
   <form method="post" action="/settings/clear/deepseek_api_key" style="display:inline"><button class="danger" type="submit">清除 DeepSeek key</button></form>
+  <form method="post" action="/settings/clear/offline_deepseek_key" style="display:inline"><button class="danger" type="submit">清除设备用的 DeepSeek key</button></form>
 </div>
 {% endblock %}

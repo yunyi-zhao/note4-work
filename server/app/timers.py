@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import json
-import time
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
@@ -45,7 +44,7 @@ class Timer:
     phases: list[Phase]
 
     def current(self, now: float | None = None) -> tuple[int, Phase] | None:
-        now = now or time.time()
+        now = now or clock.epoch()
         for i, p in enumerate(self.phases):
             if p.end > now:
                 return i, p
@@ -74,7 +73,7 @@ def _load(r: Any) -> Timer:
 
 
 def active() -> Timer | None:
-    now = time.time()
+    now = clock.epoch()
     with db.connect() as conn:
         rows = conn.execute("SELECT * FROM timers WHERE cancelled = 0 ORDER BY id DESC LIMIT 5").fetchall()
     for r in rows:
@@ -86,7 +85,7 @@ def active() -> Timer | None:
 
 def recent(seconds: float = 3600) -> list[Timer]:
     """最近结束或进行中的计时（用来算还没响的提醒）。"""
-    cutoff = time.time() - seconds
+    cutoff = clock.epoch() - seconds
     with db.connect() as conn:
         rows = conn.execute("SELECT * FROM timers WHERE cancelled = 0 ORDER BY id DESC LIMIT 10").fetchall()
     return [t for t in (_load(r) for r in rows) if t.end() > cutoff]
@@ -105,7 +104,7 @@ def _save(kind: str, label: str | None, phases: list[Phase]) -> Timer:
 def start_countdown(seconds: int, label: str | None = None) -> Timer:
     seconds = max(1, min(int(seconds), MAX_COUNTDOWN_S))
     what = f"{label}的" if label else ""
-    return _save("countdown", label, [Phase("倒计时", time.time() + seconds,
+    return _save("countdown", label, [Phase("倒计时", clock.epoch() + seconds,
                                             f"{what}{_fmt_duration(seconds)}倒计时到了")])
 
 
@@ -114,7 +113,7 @@ def start_pomodoro(work: int = 25, brk: int = 5, rounds: int = 4, label: str | N
     brk = max(1, min(int(brk), 60))
     rounds = max(1, min(int(rounds), 12))
     last_break = db.get_setting("pomodoro_last_break") == "1"
-    t = time.time()
+    t = clock.epoch()
     phases: list[Phase] = []
     for i in range(1, rounds + 1):
         t += work * 60
@@ -158,9 +157,11 @@ def apply(op: TimerOp | None) -> ApplyResult:
             result.skipped.append("倒计时缺少时长")
         else:
             t = start_countdown(op.seconds, op.label)
+            result.created[0] = t.id
             result.changes.append(f"⏱ 倒计时 {_fmt_duration(min(op.seconds, MAX_COUNTDOWN_S))} · "
                                   f"{clock.fmt_hm(datetime.fromtimestamp(t.end(), clock.tz()))} 结束")
     else:
         t = start_pomodoro(op.work_minutes or 25, op.break_minutes or 5, op.rounds or 4, op.label)
+        result.created[0] = t.id
         result.changes.append(f"🍅 番茄钟 {op.work_minutes or 25}+{op.break_minutes or 5} 分钟 × {op.rounds or 4} 轮")
     return result

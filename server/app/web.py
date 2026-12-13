@@ -8,13 +8,13 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import APIRouter, Form, HTTPException, Query, Request
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 
 from . import (alarms, app_api, audio, claude_launch, claude_watch, clock, db, deepseek, inventory, llm, memos, netinfo,
-               nfc, pages, pairing, render, research, screens, timers, todos, voice, weather)
+               nfc, pages, pairing, receipt_web, receipts, render, research, screens, timers, todos, voice, weather)
 from .device_api import render_frame
 from .inventory import LOCATIONS, ItemOp, days_text
 
@@ -22,6 +22,7 @@ log = logging.getLogger("fridge.web")
 router = APIRouter()
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 templates.env.globals.update(days_text=days_text, PAGE_NAMES=pages.PAGE_NAMES, REPEATS=todos.REPEATS)
+templates.env.filters["localtime"] = lambda t: datetime.fromtimestamp(float(t), clock.tz()).strftime("%m-%d %H:%M")
 
 EFFORTS = ("low", "medium", "high")
 VOICES = {"stella": "海星（女声）", "tide": "暗潮（男声）"}
@@ -198,8 +199,44 @@ def fridge_page(request: Request) -> HTMLResponse:
     items = inventory.list_items()
     warn = db.get_int_setting("warn_days", 3)
     on = clock.today()
+    rec = receipts.latest()
     return _page(request, "fridge.html", "fridge", items=items, today=on, warn_days=warn, locations=LOCATIONS,
-                 soon_ids={it.id for it in inventory.expiring(items, warn, on)})
+                 soon_ids={it.id for it in inventory.expiring(items, warn, on)},
+                 receipt=rec.to_dict() if rec else None,
+                 receipt_ready=bool(db.get_setting("anthropic_api_key")))
+
+
+@router.post("/receipts")
+async def upload_receipt(photos: list[UploadFile] = File(...)) -> RedirectResponse:
+    """上传小票照片：Claude Sonnet 读完直接加进库存（要一两分钟，浏览器那边一直等着）。"""
+    datas = [await f.read() for f in photos[:receipts.MAX_PHOTOS + 1]]
+    try:
+        rec = await run_in_threadpool(receipts.process, datas)
+    except (receipts.ReceiptError, llm.LLMError) as exc:
+        return _redirect("/fridge", str(exc))
+    return _redirect("/fridge", rec.message())
+
+
+@router.post("/receipts/{receipt_id}/undo")
+def undo_receipt(receipt_id: int) -> RedirectResponse:
+    n = receipts.undo(receipt_id)
+    return _redirect("/fridge", "这张小票已经撤销过了" if n < 0 else f"已撤销：删掉了这张小票加进来的 {n} 样")
+
+
+@router.post("/receipts/{receipt_id}/web")
+def check_receipt_web(receipt_id: int) -> RedirectResponse:
+    """（重新）用 Chrome 到超市网站核对这张小票。"""
+    reason = receipt_web.start(receipt_id)
+    return _redirect("/fridge", f"没法核对：{reason}" if reason else "开始核对了，几分钟到十几分钟，好了这页会自己刷新")
+
+
+@router.get("/receipts/{receipt_id}/web")
+def receipt_web_status(receipt_id: int) -> dict:
+    rec = receipts.get(receipt_id)
+    if rec is None:
+        raise HTTPException(status_code=404)
+    w = rec.web
+    return {"status": w.get("status"), "done": w.get("done"), "total": w.get("total")}
 
 
 @router.post("/items")
@@ -254,12 +291,16 @@ def settings_page(request: Request, q: str = Query("")) -> HTMLResponse:
         claude_exe=claude_launch.claude_exe() or "",
         anthropic_status=_mask(db.get_setting("anthropic_api_key")),
         deepseek_status=_mask(db.get_setting("deepseek_api_key")),
+        offline_enabled=db.get_setting("offline_enabled") != "0",
+        receipt_web_check=receipt_web.enabled(),
+        offline_key_status=_mask(db.get_setting("offline_deepseek_key")),
         voice=db.get_setting("tts_voice"), voices=VOICES,
         place=weather.current_place(), q=q, results=results,
         timezone=db.get_setting("timezone"), tz_effective=clock.tz_name(), timezones=clock.COMMON_TIMEZONES,
         time_format=db.get_setting("time_format"),
         enabled_pages=enabled, all_pages=[p for p in pages.PAGE_NAMES if p not in enabled],
         s={k: db.get_setting(k) for k in ("warn_days", "sleep_seconds", "snooze_minutes", "alarm_repeat_minutes",
+                                          "alarm_max_rings",
                                           "clock_minutes",
                                           "pomodoro_last_break", "public_host")},
         detected_ip=netinfo.primary_lan_ip() or "", port=port, token=token,
@@ -273,13 +314,19 @@ def save_ai(ai_provider: str = Form("claude"), claude_model: str = Form(""), dee
             claude_effort: str = Form("low"), anthropic_api_key: str = Form(""),
             deepseek_api_key: str = Form(""), tts_voice: str = Form("stella"),
             research_enabled: str = Form(""), research_effort: str = Form("low"),
-            claude_launch_enabled: str = Form(""), claude_projects_dir: str = Form("")) -> RedirectResponse:
+            claude_launch_enabled: str = Form(""), claude_projects_dir: str = Form(""),
+            offline_enabled: str = Form(""), offline_deepseek_key: str = Form(""),
+            receipt_web_check: str = Form("")) -> RedirectResponse:
     folder = claude_projects_dir.strip().strip('"')
     if folder and not Path(folder).expanduser().is_dir():
         return _redirect("/settings", f"项目文件夹不存在：{folder}")
     db.set_setting("claude_projects_dir", folder)
     db.set_setting("claude_launch_enabled", "1" if claude_launch_enabled else "0")
     db.set_setting("research_enabled", "1" if research_enabled else "0")
+    db.set_setting("offline_enabled", "1" if offline_enabled else "0")
+    db.set_setting("receipt_web_check", "1" if receipt_web_check else "0")
+    if offline_deepseek_key.strip():
+        db.set_setting("offline_deepseek_key", offline_deepseek_key.strip())
     if research_effort in EFFORTS:
         db.set_setting("research_effort", research_effort)
     if ai_provider in llm.PROVIDERS:
@@ -313,7 +360,7 @@ def save_weather(name: str = Form(...), lat: str = Form(...), lon: str = Form(..
 @router.post("/settings/general")
 def save_general(timezone: str = Form(""), time_format: str = Form("24"), warn_days: str = Form("3"),
                  sleep_seconds: str = Form("1800"), snooze_minutes: str = Form("10"),
-                 alarm_repeat_minutes: str = Form("5"),
+                 alarm_repeat_minutes: str = Form("5"), alarm_max_rings: str = Form("3"),
                  clock_minutes: str = Form("1"), pomodoro_last_break: str = Form(""),
                  public_host: str = Form(""), pages_order: str = Form("")) -> RedirectResponse:
     if timezone == "" or timezone in clock.COMMON_TIMEZONES:
@@ -321,7 +368,8 @@ def save_general(timezone: str = Form(""), time_format: str = Form("24"), warn_d
     db.set_setting("time_format", "12" if time_format == "12" else "24")
     for key, val, lo, hi in (("warn_days", warn_days, 0, 30), ("sleep_seconds", sleep_seconds, 300, 86400),
                              ("snooze_minutes", snooze_minutes, 1, 120), ("clock_minutes", clock_minutes, 0, 60),
-                             ("alarm_repeat_minutes", alarm_repeat_minutes, 0, 60)):
+                             ("alarm_repeat_minutes", alarm_repeat_minutes, 0, 60),
+                             ("alarm_max_rings", alarm_max_rings, 1, 12)):
         if val.strip().isdigit() and lo <= int(val) <= hi:
             db.set_setting(key, val.strip())
     db.set_setting("pomodoro_last_break", "1" if pomodoro_last_break == "1" else "0")
@@ -334,7 +382,7 @@ def save_general(timezone: str = Form(""), time_format: str = Form("24"), warn_d
 
 @router.post("/settings/clear/{key}")
 def clear_key(key: str) -> RedirectResponse:
-    if key in ("anthropic_api_key", "deepseek_api_key"):
+    if key in ("anthropic_api_key", "deepseek_api_key", "offline_deepseek_key"):
         db.set_setting(key, "")
     return _redirect("/settings", "已清除")
 

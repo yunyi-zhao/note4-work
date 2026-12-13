@@ -39,10 +39,11 @@
       {% for e in events %}
       <tr>
         <td class="muted" style="white-space:nowrap">{{ e.at[5:16].replace('T', ' ') }}</td>
-        <td><span class="tag">{{ {'voice':'语音','web':'网页','web-text':'文字','app-text':'小程序','app':'小程序','alarm':'提醒','research':'联网','claude':'Claude','ota':'更新'}.get(e.source, e.source) }}</span></td>
+        <td><span class="tag">{{ {'voice':'语音','web':'网页','web-text':'文字','app-text':'小程序','app':'小程序','alarm':'提醒','research':'联网','claude':'Claude','ota':'更新','receipt':'小票'}.get(e.source, e.source) }}</span></td>
         <td>{% if e.transcript %}<span class="muted">“{{ e.transcript }}”</span><br>{% endif %}{{ e.reply or '' }}
           {% if e.detail and e.detail.changes %}<br><span class="muted">{{ e.detail.changes|join('；') }}</span>{% endif %}
           {% if e.detail and e.detail.sources %}<br><span class="muted" style="font-size:13px">来源：{% for s in e.detail.sources %}<a href="{{ s.url }}" target="_blank" rel="noopener noreferrer">{{ (s.title or s.url)|truncate(28, True, '…') }}</a>{{ '　' if not loop.last }}{% endfor %}</span>{% endif %}
+          {% if e.detail and e.detail.offline %}<br><span class="muted" style="font-size:12px">电脑离线时设备直连 DeepSeek 说的{% if e.detail.spoken_at %}（{{ e.detail.spoken_at|localtime }}）{% endif %}，电脑开了以后补上{% if e.detail.skipped %}；没执行：{{ e.detail.skipped|join('；') }}{% endif %}</span>{% endif %}
           {% if e.detail and e.detail.timings_ms %}<br><span class="muted" style="font-size:12px">{% for k, v in e.detail.timings_ms.items() %}{{ k }} {{ v }}ms　{% endfor %}{{ e.detail.model or '' }}</span>{% endif %}</td>
       </tr>
       {% endfor %}
