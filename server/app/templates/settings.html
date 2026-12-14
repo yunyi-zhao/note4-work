@@ -4,13 +4,33 @@
 <form method="post" action="/settings/ai">
 <div class="card">
   <h2>AI 和语音</h2>
+  <table class="ai-tasks" style="margin-bottom:10px">
+    <tr><th>做什么</th><th>用哪个模型</th><th>思考力度</th><th></th></tr>
+    {% for t in ai_tasks %}
+    <tr>
+      <td style="white-space:nowrap"><b>{{ t.label }}</b></td>
+      <td><select name="{{ t.key }}_model" data-task="{{ t.key }}">{% for m in t.models %}<option value="{{ m.value }}" {% if m.value == t.model %}selected{% endif %}>{{ m.label }}</option>{% endfor %}</select></td>
+      <td><select style="min-width:110px" name="{{ t.key }}_effort" data-efforts='{{ t.efforts|tojson }}'>{% for e in t.efforts[t.model] %}<option value="{{ e.value }}" {% if e.value == t.effort %}selected{% endif %}>{{ e.label }}</option>{% endfor %}</select></td>
+      <td class="muted" style="font-size:13px">{{ t.hint }}</td>
+    </tr>
+    {% endfor %}
+    <tr><td style="white-space:nowrap"><b>语音识别 / 朗读</b></td><td>DeepSeek（只有它有）</td><td>—</td><td class="muted" style="font-size:13px">一定要填 DeepSeek key；其他事全选 Claude 时，DeepSeek 就只管听和说。</td></tr>
+  </table>
+  <script>
+  // 换模型时，思考力度只列这个模型支持的（原来选的还在就保留，否则 low）
+  document.querySelectorAll('table.ai-tasks select[data-task]').forEach(ms => {
+    const es = ms.closest('tr').querySelector('select[data-efforts]');
+    const map = JSON.parse(es.dataset.efforts);
+    ms.addEventListener('change', () => {
+      const keep = es.value, list = map[ms.value] || [];
+      es.innerHTML = '';
+      list.forEach(e => es.add(new Option(e.label, e.value)));
+      es.value = list.some(e => e.value === keep) ? keep : (list.some(e => e.value === 'low') ? 'low' : list[0].value);
+    });
+  });
+  </script>
   <div class="row">
-    <label>理解语音指令用哪家 AI<select name="ai_provider">{% for k, v in providers.items() %}<option value="{{ k }}" {% if k == provider %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
-    <label>Claude 模型<select name="claude_model">{% for k, v in claude_models.items() %}<option value="{{ k }}" {% if k == claude_model %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
-    <label>Claude 思考力度<select name="claude_effort">{% for e in efforts %}<option {% if e == effort %}selected{% endif %}>{{ e }}</option>{% endfor %}</select></label>
-    <label>DeepSeek 模型<select name="deepseek_model">{% for k, v in deepseek_models.items() %}<option value="{{ k }}" {% if k == deepseek_model %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
-    <label>联网查询（Claude Sonnet 5.5）<select name="research_enabled"><option value="1" {% if research_enabled %}selected{% endif %}>开：要联网的问题交给它查</option><option value="" {% if not research_enabled %}selected{% endif %}>关</option></select></label>
-    <label>联网查询思考力度<select name="research_effort">{% for e in efforts %}<option {% if e == research_effort %}selected{% endif %}>{{ e }}</option>{% endfor %}</select></label>
+    <label>联网查询<select name="research_enabled"><option value="1" {% if research_enabled %}selected{% endif %}>开：要联网的问题交给它查</option><option value="" {% if not research_enabled %}selected{% endif %}>关</option></select></label>
     <label>语音开 Claude Code<select name="claude_launch_enabled"><option value="1" {% if claude_launch_enabled %}selected{% endif %}>开：“去 xx 项目里做 …”</option><option value="" {% if not claude_launch_enabled %}selected{% endif %}>关</option></select></label>
     <label>朗读音色<select name="tts_voice">{% for k, v in voices.items() %}<option value="{{ k }}" {% if k == voice %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
   </div>
@@ -35,7 +55,7 @@
       <input type="text" name="claude_projects_dir" value="{{ claude_projects_dir }}" placeholder="留空 = {{ claude_projects_default }}"></label>
   </div>
   <p class="muted" style="font-size:13px">对设备说“去 My Projects 里的 cv-studio 项目把上传按钮修一下”，这台电脑上会弹出一个终端窗口，开一个新的 Claude Code 会话去做，权限模式和 Remote Control 跟你平时自己开的一样；设备的 Claude 页能看到它，做完了会提醒。只有设备语音和这台电脑上的网页能开，局域网里的手机网页不行。{% if claude_exe %}claude：{{ claude_exe }}{% else %}<b>没找到 claude.exe，这个功能用不了。</b>{% endif %}</p>
-  <p class="muted" style="font-size:13px">key 只保存在这台电脑的本地数据库（server/data/fridge.db）。Claude 用结构化输出；DeepSeek 走它的 Anthropic 兼容接口（强制工具调用）。新闻、股价、营业时间这类要联网的问题，由上面选的 AI 判断后交给 Claude Sonnet 5.5 带联网搜索去查（需要 Anthropic key；按次计费，比日常指令贵），查好后显示在设备上并朗读。</p>
+  <p class="muted" style="font-size:13px">key 只保存在这台电脑的本地数据库（server/data/fridge.db）。Claude 用结构化输出；DeepSeek 走它的 Anthropic 兼容接口（不思考时强制调用工具，思考时让它自己调用）。思考力度越高越准也越慢、越贵；Opus 5.5 和 Fable 5.2 不能不思考。{% if not work %}桌面控制台的“AI 模型”页和小程序设置里也能改，三处是同一份设置。{% endif %}新闻、股价、营业时间这类要联网的问题，由语音指令的 AI 判断后交给上面“联网查询”选的 Claude 带联网搜索去查（需要 Anthropic key；按次计费，比日常指令贵），查好后显示在设备上并朗读。</p>
   <button type="submit">保存</button>
   <span class="muted">　</span>
   <button type="submit" class="ghost" formaction="/settings/test-ai">测试 AI 连接（一次很小的调用）</button>

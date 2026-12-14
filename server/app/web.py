@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 
-from . import (alarms, app_api, audio, claude_launch, claude_watch, clock, db, deepseek, inventory, llm, memos, netinfo,
+from . import (ai_models, alarms, app_api, audio, claude_launch, claude_watch, clock, db, deepseek, inventory, llm, memos, netinfo,
                nfc, pages, pairing, receipt_web, receipts, render, research, screens, timers, todos, voice, weather)
 from .device_api import render_frame
 from .inventory import LOCATIONS, ItemOp, days_text
@@ -24,7 +24,6 @@ templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 templates.env.globals.update(days_text=days_text, PAGE_NAMES=pages.PAGE_NAMES, REPEATS=todos.REPEATS)
 templates.env.filters["localtime"] = lambda t: datetime.fromtimestamp(float(t), clock.tz()).strftime("%m-%d %H:%M")
 
-EFFORTS = ("low", "medium", "high")
 VOICES = {"stella": "海星（女声）", "tide": "暗潮（男声）"}
 
 
@@ -203,12 +202,13 @@ def fridge_page(request: Request) -> HTMLResponse:
     return _page(request, "fridge.html", "fridge", items=items, today=on, warn_days=warn, locations=LOCATIONS,
                  soon_ids={it.id for it in inventory.expiring(items, warn, on)},
                  receipt=rec.to_dict() if rec else None,
-                 receipt_ready=bool(db.get_setting("anthropic_api_key")))
+                 receipt_ready=bool(db.get_setting("anthropic_api_key")),
+                 receipt_model=ai_models.short(ai_models.choice("receipt")[0]))
 
 
 @router.post("/receipts")
 async def upload_receipt(photos: list[UploadFile] = File(...)) -> RedirectResponse:
-    """上传小票照片：Claude Sonnet 读完直接加进库存（要一两分钟，浏览器那边一直等着）。"""
+    """上传小票照片：Claude 读完直接加进库存（要一两分钟，浏览器那边一直等着）。"""
     datas = [await f.read() for f in photos[:receipts.MAX_PHOTOS + 1]]
     try:
         rec = await run_in_threadpool(receipts.process, datas)
@@ -281,11 +281,8 @@ def settings_page(request: Request, q: str = Query("")) -> HTMLResponse:
     enabled = pages.enabled_pages()
     return _page(
         request, "settings.html", "settings",
-        provider=llm.provider(), providers=llm.PROVIDERS,
-        claude_model=llm.current_model("claude"), claude_models=llm.CLAUDE_MODELS,
-        deepseek_model=llm.current_model("deepseek"), deepseek_models=llm.DEEPSEEK_MODELS,
-        effort=db.get_setting("claude_effort"), efforts=EFFORTS,
-        research_enabled=research.enabled(), research_effort=db.get_setting("research_effort"),
+        ai_tasks=ai_models.options(),
+        research_enabled=research.enabled(),
         claude_launch_enabled=claude_launch.enabled(), claude_projects_dir=db.get_setting("claude_projects_dir"),
         claude_projects_default=str(claude_launch.projects_dir() or "（工作版要自己填）"),
         claude_exe=claude_launch.claude_exe() or "",
@@ -310,16 +307,23 @@ def settings_page(request: Request, q: str = Query("")) -> HTMLResponse:
 
 
 @router.post("/settings/ai")
-def save_ai(ai_provider: str = Form("claude"), claude_model: str = Form(""), deepseek_model: str = Form(""),
-            claude_effort: str = Form("low"), anthropic_api_key: str = Form(""),
-            deepseek_api_key: str = Form(""), tts_voice: str = Form("stella"),
-            research_enabled: str = Form(""), research_effort: str = Form("low"),
-            claude_launch_enabled: str = Form(""), claude_projects_dir: str = Form(""),
-            offline_enabled: str = Form(""), offline_deepseek_key: str = Form(""),
-            receipt_web_check: str = Form("")) -> RedirectResponse:
+async def save_ai(request: Request, anthropic_api_key: str = Form(""),
+                  deepseek_api_key: str = Form(""), tts_voice: str = Form("stella"),
+                  research_enabled: str = Form(""),
+                  claude_launch_enabled: str = Form(""), claude_projects_dir: str = Form(""),
+                  offline_enabled: str = Form(""), offline_deepseek_key: str = Form(""),
+                  receipt_web_check: str = Form("")) -> RedirectResponse:
     folder = claude_projects_dir.strip().strip('"')
     if folder and not Path(folder).expanduser().is_dir():
         return _redirect("/settings", f"项目文件夹不存在：{folder}")
+    form = await request.form()
+    notes = []
+    for task in ai_models.TASKS:  # 每件事的模型和思考力度（表单里 <任务>_model / <任务>_effort）
+        model, effort = str(form.get(f"{task}_model") or ""), str(form.get(f"{task}_effort") or "")
+        if model and model in ai_models.TASKS[task].models:
+            saved = ai_models.save(task, model, effort)
+            if "不支持" in saved:
+                notes.append(saved)
     db.set_setting("claude_projects_dir", folder)
     db.set_setting("claude_launch_enabled", "1" if claude_launch_enabled else "0")
     db.set_setting("research_enabled", "1" if research_enabled else "0")
@@ -327,23 +331,13 @@ def save_ai(ai_provider: str = Form("claude"), claude_model: str = Form(""), dee
     db.set_setting("receipt_web_check", "1" if receipt_web_check else "0")
     if offline_deepseek_key.strip():
         db.set_setting("offline_deepseek_key", offline_deepseek_key.strip())
-    if research_effort in EFFORTS:
-        db.set_setting("research_effort", research_effort)
-    if ai_provider in llm.PROVIDERS:
-        db.set_setting("ai_provider", ai_provider)
-    if claude_model in llm.CLAUDE_MODELS:
-        db.set_setting("claude_model", claude_model)
-    if deepseek_model in llm.DEEPSEEK_MODELS:
-        db.set_setting("deepseek_model", deepseek_model)
-    if claude_effort in EFFORTS:
-        db.set_setting("claude_effort", claude_effort)
     if anthropic_api_key.strip():
         db.set_setting("anthropic_api_key", anthropic_api_key.strip())
     if deepseek_api_key.strip():
         db.set_setting("deepseek_api_key", deepseek_api_key.strip())
     if tts_voice in VOICES:
         db.set_setting("tts_voice", tts_voice)
-    return _redirect("/settings", "已保存")
+    return _redirect("/settings", "已保存" + ("；" + "；".join(notes) if notes else ""))
 
 
 @router.post("/settings/weather")
@@ -391,7 +385,7 @@ def clear_key(key: str) -> RedirectResponse:
 async def test_ai() -> RedirectResponse:
     try:
         model = await run_in_threadpool(llm.check_connection)
-        msg = f"{llm.PROVIDERS[llm.provider()]} 连接正常（作答模型 {model}）"
+        msg = f"语音 / 文字指令用的 {ai_models.short(llm.current_model())} 连接正常（作答模型 {model}）"
     except llm.LLMError as exc:
         msg = f"AI 测试失败：{exc}"
     return _redirect("/settings", msg)

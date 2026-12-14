@@ -2,7 +2,9 @@
 
 ASR：16 位 PCM WAV 或 Ogg Opus，≤ 8 MiB、≤ 120 秒，返回 {"request_id", "text", "duration_ms"}。
 TTS：JSON {text, voice_id, format}；format=pcm 时是 24 kHz 16 位单声道裸 PCM，边合成边返回，
-     合成中途失败会截断响应，所以读完后要检查是否异常结束。
+     合成中途失败会截断响应，所以读完后要检查是否异常结束。音色只有 stella（女声，默认）和 tide（男声），
+     没有模型 / 语速参数，语言按文字自动判断；text ≤ 1 万计费字符（汉字算 2 个）、请求体 ≤ 64 KiB。
+     （按 DeepSeek 文档 2026-12-14 核对：V4.1-Flash-1214 那次更新没动语音接口和音色。）
 """
 
 from __future__ import annotations

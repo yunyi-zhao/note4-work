@@ -9,15 +9,15 @@
     <button type="submit" id="receipt-btn" {% if not receipt_ready %}disabled title="先在设置里填 Anthropic API key"{% endif %}>上传并入库</button>
   </form>
   <p class="muted" style="margin:6px 0 0;font-size:13px" id="receipt-hint">
-    {% if receipt_ready %}由 Claude Sonnet 5.5 读小票：该放冰箱的（和常温但很快会坏的）直接加进库存，按常见包装日期估保质期；酒、宠物食品、常温干货不放。要一两分钟，页面会一直转。
-    {% else %}读小票要用 Claude Sonnet：先到“设置 → AI”填 Anthropic API key（语音可以继续用 DeepSeek）。{% endif %}
+    {% if receipt_ready %}由 {{ receipt_model }} 读小票：该放冰箱的（和常温但很快会坏的）直接加进库存，按常见包装日期估保质期；酒、宠物食品、常温干货不放。要一两分钟，页面会一直转。
+    {% else %}读小票要用 Claude：先到“设置 → AI”填 Anthropic API key（语音可以继续用 DeepSeek）。{% endif %}
   </p>
 </div>
 <script>
 document.getElementById('receipt-form').addEventListener('submit', function () {
   var b = document.getElementById('receipt-btn');
   b.disabled = true; b.textContent = '正在读小票…';
-  document.getElementById('receipt-hint').textContent = 'Claude Sonnet 正在看小票、估保质期，一般一两分钟，别关这个页面。';
+  document.getElementById('receipt-hint').textContent = '{{ receipt_model }} 正在看小票、估保质期，一般一两分钟，别关这个页面。';
 });
 </script>
 

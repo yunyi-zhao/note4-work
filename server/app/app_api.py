@@ -13,7 +13,7 @@
   GET    /api/app/todos | POST /api/app/todos | PUT/DELETE /api/app/todos/{id} | POST …/{id}/complete
   GET    /api/app/memos | POST /api/app/memos | PUT/DELETE /api/app/memos/{id}
   GET    /api/app/items | POST /api/app/items | PUT/DELETE /api/app/items/{id} | POST …/{id}/consume
-  POST   /api/app/receipts       {photos}    拍小票入库（base64 照片，Claude Sonnet 读，一两分钟）| POST …/{id}/undo
+  POST   /api/app/receipts       {photos}    拍小票入库（base64 照片，Claude 读，一两分钟）| POST …/{id}/undo
   GET    /api/app/settings | PUT …/settings/ai | …/settings/general | …/settings/pages | …/settings/weather
   DELETE /api/app/settings/key/{name}        清除 API key
   POST   /api/app/settings/test-ai
@@ -38,13 +38,12 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from . import (alarms, claude_launch, clock, db, device_api, inventory, llm, memos, ota, pages, receipts, render,
+from . import (ai_models, alarms, claude_launch, clock, db, device_api, inventory, llm, memos, ota, pages, receipts, render,
                research,
                screens, timers, todos, voice, weather)
 from .inventory import LOCATIONS, ItemOp, days_text
 
 API_VERSION = 1
-EFFORTS = ("low", "medium", "high")
 VOICES = {"stella": "海星（女声）", "tide": "暗潮（男声）"}
 SOURCES = {"voice": "语音", "web": "网页", "web-text": "文字", "app-text": "小程序", "app": "小程序",
            "alarm": "提醒", "research": "联网", "claude": "Claude", "ota": "更新", "receipt": "小票"}
@@ -212,10 +211,7 @@ def _keys_ok() -> bool:
 
 
 def _ai_text() -> str:
-    p = llm.provider()
-    models = llm.CLAUDE_MODELS if p == "claude" else llm.DEEPSEEK_MODELS
-    label = models.get(llm.current_model(p), llm.current_model(p))
-    return label.split("（")[0]
+    return ai_models.short(llm.current_model())
 
 
 class CommandIn(BaseModel):
@@ -383,7 +379,7 @@ class ReceiptIn(BaseModel):
 
 @router.post("/receipts")
 async def upload_receipt(body: ReceiptIn) -> dict[str, Any]:
-    """小程序拍小票：Claude Sonnet 读完直接加进库存（一两分钟）。"""
+    """小程序拍小票：Claude 读完直接加进库存（一两分钟）。"""
     try:
         datas = [base64.b64decode(p.split(",", 1)[-1], validate=False) for p in body.photos]
     except (ValueError, binascii.Error):
@@ -411,11 +407,8 @@ def get_settings() -> dict[str, Any]:
     place = weather.current_place()
     return {
         "ai": {
-            "provider": llm.provider(), "providers": _opts(llm.PROVIDERS),
-            "claude_model": llm.current_model("claude"), "claude_models": _opts(llm.CLAUDE_MODELS),
-            "deepseek_model": llm.current_model("deepseek"), "deepseek_models": _opts(llm.DEEPSEEK_MODELS),
-            "effort": db.get_setting("claude_effort"), "efforts": list(EFFORTS),
-            "research_enabled": research.enabled(), "research_effort": db.get_setting("research_effort"),
+            "tasks": ai_models.options(),  # 每件事用哪个模型、思考多少（ai_models.py）
+            "research_enabled": research.enabled(),
             "claude_launch_enabled": claude_launch.enabled(),
             "offline_enabled": db.get_setting("offline_enabled") != "0",  # 电脑不在线时设备直连 DeepSeek（offline.py）
             "anthropic_status": _mask(db.get_setting("anthropic_api_key")),
@@ -435,13 +428,14 @@ def get_settings() -> dict[str, Any]:
     }
 
 
+class TaskChoiceIn(BaseModel):
+    model: str
+    effort: str = ""
+
+
 class AiIn(BaseModel):
-    provider: str | None = None
-    claude_model: str | None = None
-    deepseek_model: str | None = None
-    effort: str | None = None
+    tasks: dict[str, TaskChoiceIn] | None = None  # {"assistant": {"model": …, "effort": …}, …}
     research_enabled: bool | None = None
-    research_effort: str | None = None
     claude_launch_enabled: bool | None = None
     offline_enabled: bool | None = None
     voice: str | None = None
@@ -451,16 +445,12 @@ class AiIn(BaseModel):
 
 @router.put("/settings/ai")
 def save_ai(body: AiIn) -> dict[str, Any]:
-    if body.provider in llm.PROVIDERS:
-        db.set_setting("ai_provider", body.provider)
-    if body.claude_model in llm.CLAUDE_MODELS:
-        db.set_setting("claude_model", body.claude_model)
-    if body.deepseek_model in llm.DEEPSEEK_MODELS:
-        db.set_setting("deepseek_model", body.deepseek_model)
-    if body.effort in EFFORTS:
-        db.set_setting("claude_effort", body.effort)
-    if body.research_effort in EFFORTS:
-        db.set_setting("research_effort", body.research_effort)
+    notes = []
+    for task, c in (body.tasks or {}).items():
+        if task in ai_models.TASKS and c.model in ai_models.TASKS[task].models:
+            saved = ai_models.save(task, c.model, c.effort)
+            if "不支持" in saved:
+                notes.append(saved)
     if body.research_enabled is not None:
         db.set_setting("research_enabled", "1" if body.research_enabled else "0")
     if body.claude_launch_enabled is not None:
@@ -473,7 +463,7 @@ def save_ai(body: AiIn) -> dict[str, Any]:
         value = (getattr(body, key) or "").strip()
         if value:
             db.set_setting(key, value)
-    return _ok("已保存")
+    return _ok("已保存" + ("；" + "；".join(notes) if notes else ""))
 
 
 class GeneralIn(BaseModel):
@@ -550,7 +540,7 @@ async def test_ai() -> dict[str, Any]:
         model = await run_in_threadpool(llm.check_connection)
     except llm.LLMError as exc:
         return {"ok": False, "message": f"AI 测试失败：{exc}"}
-    return _ok(f"{llm.PROVIDERS[llm.provider()]} 连接正常（作答模型 {model}）")
+    return _ok(f"语音 / 文字指令用的 {ai_models.short(llm.current_model())} 连接正常（作答模型 {model}）")
 
 
 # ---------------------------------------------------------------- 设备

@@ -1,10 +1,11 @@
 """AI 提供方抽象：Claude（Anthropic API）或 DeepSeek（它的 Anthropic 兼容接口），对外只有一个
 structured()：给 system + 用户内容 + Pydantic 结构，返回校验过的结构化结果。
 
-- Claude：结构化输出（output_format=Pydantic 模型），Haiku 5.5 默认、Sonnet 5.5 可选，
-  Sonnet 开启服务端 fallback（Haiku 没有）。
-- DeepSeek：兼容接口不支持结构化输出参数，但非思考模式下支持强制调用指定工具；
-  所以定义一个 respond 工具，参数结构就是要的结果，tool_choice 指定它，thinking 关闭。
+用哪个模型、思考多少按设置（ai_models.choice("assistant")，网页设置 / 控制台 / 小程序里选）。
+- Claude：结构化输出（output_format=Pydantic 模型），思考参数见 claude_params；
+  Sonnet 5.5 / Opus 5.5 / Fable 5.2 开服务端 fallback（Haiku 5.5 没有）。
+- DeepSeek：兼容接口不支持结构化输出参数，所以定义一个 respond 工具，参数结构就是要的结果。
+  不思考时 tool_choice 指定它；思考模式下不能指定（400），只能 auto，靠工具说明要求它调用。
   和语音识别 / 合成共用同一个 DeepSeek key。
 """
 
@@ -20,25 +21,19 @@ import anthropic
 import httpx
 from pydantic import BaseModel, ValidationError
 
-from . import db
+from . import ai_models, db
 
 log = logging.getLogger("fridge.llm")
 T = TypeVar("T", bound=BaseModel)
 
 PROVIDERS = {"claude": "Claude（Anthropic）", "deepseek": "DeepSeek"}
-CLAUDE_MODELS = {
-    "claude-haiku-5-5": "Claude Haiku 5.5（默认，最快最便宜）",
-    "claude-sonnet-5-5": "Claude Sonnet 5.5（理解更稳）",
-}
-DEEPSEEK_MODELS = {
-    "deepseek-flash": "DeepSeek Flash（默认，快）",
-    "deepseek-v4-pro": "DeepSeek V4 Pro（更强）",
-}
 DEEPSEEK_BASE_URL = "https://api.deepseek.com/anthropic"
 
 _FALLBACK_BETA = "server-side-fallback-2026-07-01"
-_FALLBACK_MODELS = ("claude-sonnet-5-5",)  # Claude Haiku 5.5 没有服务端 fallback
+_FALLBACK_MODELS = ("claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2")  # Haiku 5.5 没有服务端 fallback
 _MAX_TOKENS = 16_000
+_MAX_TOKENS_DEEP = 32_000      # xhigh / max 思考得多，给足
+_TIMEOUT_DEEP_S = 240.0        # xhigh / max 可能要几分钟（设备只等 60 秒，网页文字指令能等）
 
 
 class LLMError(Exception):
@@ -46,23 +41,36 @@ class LLMError(Exception):
 
 
 def provider() -> str:
-    p = db.get_setting("ai_provider").strip()
-    return p if p in PROVIDERS else "claude"
+    """语音 / 文字指令现在用的是哪家。"""
+    return ai_models.provider(current_model())
 
 
-def current_model(p: str | None = None) -> str:
-    p = p or provider()
-    if p == "deepseek":
-        m = db.get_setting("deepseek_model").strip()
-        return m if m in DEEPSEEK_MODELS else "deepseek-flash"
-    m = db.get_setting("claude_model").strip()
-    return m if m in CLAUDE_MODELS else "claude-haiku-5-5"
+def current_model() -> str:
+    """语音 / 文字指令现在用的模型。"""
+    return ai_models.choice("assistant")[0]
 
 
 def _fallback_kwargs(model: str) -> dict[str, Any]:
     if model in _FALLBACK_MODELS:
         return {"betas": [_FALLBACK_BETA], "fallbacks": "default"}
     return {}
+
+
+def claude_params(model: str, effort: str) -> dict[str, Any]:
+    """Claude 请求的思考参数（thinking + output_config.effort + fallback）。effort 是 ai_models 里的一档。
+
+    “不思考”：Haiku 5.5 发 thinking disabled（只在 effort ≤ high 时收）；Sonnet 5.5 不收 disabled，要发
+    between_tools（同样 ≤ high），而且 fallback 模型不认它，所以这时不开 fallback。Opus 5.5 / Fable 5.2 没有“不思考”。
+    """
+    if effort == "off":
+        if model == "claude-sonnet-5-5":
+            return {"thinking": {"type": "between_tools"}, "output_config": {"effort": "low"}}
+        return {"thinking": {"type": "disabled"}, "output_config": {"effort": "low"}, **_fallback_kwargs(model)}
+    return {"thinking": {"type": "adaptive"}, "output_config": {"effort": effort}, **_fallback_kwargs(model)}
+
+
+def _deep(effort: str) -> bool:
+    return effort in ("xhigh", "max")
 
 
 @functools.lru_cache(maxsize=8)
@@ -152,15 +160,17 @@ def inline_refs(schema: dict[str, Any]) -> dict[str, Any]:
 
 def structured(system: str, user: str, schema: type[T]) -> tuple[T, str]:
     """一次结构化调用，返回 (结果, 实际作答的模型)。失败抛 LLMError。"""
-    p = provider()
-    model = current_model(p)
+    model, effort = ai_models.choice("assistant")
+    p = ai_models.provider(model)
     client = _require_client(p)
+    if _deep(effort):
+        client = client.with_options(timeout=anthropic.Timeout(_TIMEOUT_DEEP_S, connect=10.0))
     for attempt in range(2):
         try:
             if p == "deepseek":
-                data, answered = _deepseek(client, model, system, user, schema)
+                data, answered = _deepseek(client, model, effort, system, user, schema)
             else:
-                data, answered = _claude(client, model, system, user, schema)
+                data, answered = _claude(client, model, effort, system, user, schema)
             return data, answered
         except (ValidationError, ValueError, TypeError) as exc:
             log.warning("structured output invalid (%s, attempt %d): %s", model, attempt + 1, exc)
@@ -172,14 +182,12 @@ def structured(system: str, user: str, schema: type[T]) -> tuple[T, str]:
     raise LLMError("AI 返回的结果格式不对，请再说一次。")
 
 
-def _claude(client: anthropic.Anthropic, model: str, system: str, user: str,
+def _claude(client: anthropic.Anthropic, model: str, effort: str, system: str, user: str,
             schema: type[T]) -> tuple[T, str]:
-    effort = db.get_setting("claude_effort").strip() or "low"
     message = client.beta.messages.parse(
-        model=model, max_tokens=_MAX_TOKENS, system=system,
+        model=model, max_tokens=_MAX_TOKENS_DEEP if _deep(effort) else _MAX_TOKENS, system=system,
         messages=[{"role": "user", "content": user}],
-        output_format=schema, output_config={"effort": effort},
-        **_fallback_kwargs(model),
+        output_format=schema, **claude_params(model, effort),
     )
     _record_usage(message)
     if message.stop_reason == "refusal":
@@ -197,32 +205,57 @@ def _claude(client: anthropic.Anthropic, model: str, system: str, user: str,
     return data, getattr(message, "model", "") or model
 
 
-def _deepseek(client: anthropic.Anthropic, model: str, system: str, user: str,
+def _deepseek(client: anthropic.Anthropic, model: str, effort: str, system: str, user: str,
               schema: type[T]) -> tuple[T, str]:
     tool = {
         "name": "respond",
         "description": "把你对用户这句话的处理结果交给系统执行。必须调用这个工具作答。",
         "input_schema": inline_refs(schema.model_json_schema()),
     }
+    if effort == "off":  # 强制调用指定工具只在非思考模式下可用
+        mode: dict[str, Any] = {"max_tokens": 8000, "tool_choice": {"type": "tool", "name": "respond"},
+                                "thinking": {"type": "disabled"}}
+    else:  # 思考模式下指定工具会 400：只能 auto，没调用就算格式不对、重试一次
+        mode = {"max_tokens": _MAX_TOKENS_DEEP, "tool_choice": {"type": "auto"}, "thinking": {"type": "adaptive"},
+                "output_config": {"effort": effort}}
     message = client.messages.create(
-        model=model, max_tokens=8000, system=system,
-        messages=[{"role": "user", "content": user}],
-        tools=[tool], tool_choice={"type": "tool", "name": "respond"},
-        thinking={"type": "disabled"},  # 强制调用工具只在非思考模式下可用
-    )
+        model=model, system=system, messages=[{"role": "user", "content": user}], tools=[tool], **mode)
     _record_usage(message)
     if message.stop_reason == "refusal":
         raise LLMError("DeepSeek 拒绝回答这句话，换个说法试试。")
-    block = next((b for b in message.content if b.type == "tool_use" and b.name == "respond"), None)
-    if block is None:
+    inputs: list[Any] = []
+    for b in message.content:
+        if b.type == "tool_use" and b.name == "respond" and b.input not in inputs:
+            inputs.append(b.input)
+    if not inputs:
         raise ValueError("DeepSeek did not call the respond tool")
-    return schema.model_validate(block.input), getattr(message, "model", "") or model
+    results = [schema.model_validate(i) for i in inputs]
+    if len(results) > 1:
+        log.warning("DeepSeek split the answer into %d respond calls, merging", len(results))
+    return _merge_results(results), getattr(message, "model", "") or model
+
+
+def _merge_results(results: list[T]) -> T:
+    """V4.1-Flash-1214 起 DeepSeek 会并行调用工具，一句话里的几件事可能拆成几次 respond（一模一样的已去掉）。
+    合成一个：列表接起来，回复按顺序拼（去重），其他字段取第一个不是空的。"""
+    if len(results) == 1:
+        return results[0]
+    merged: dict[str, Any] = {}
+    for name in type(results[0]).model_fields:
+        values = [getattr(r, name) for r in results]
+        if isinstance(values[0], list):
+            merged[name] = [x for v in values for x in v]
+        elif name == "reply":
+            merged[name] = "".join(dict.fromkeys(v for v in values if v))
+        else:
+            merged[name] = next((v for v in values if v not in (None, "")), values[0])
+    return type(results[0]).model_validate(merged)
 
 
 def check_connection() -> str:
     """设置页的“测试连接”：一次极小的请求，返回作答模型名。"""
-    p = provider()
-    model = current_model(p)
+    model = current_model()
+    p = ai_models.provider(model)
     client = _require_client(p)
     try:
         if p == "deepseek":

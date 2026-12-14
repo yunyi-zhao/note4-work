@@ -1,11 +1,11 @@
 """小票 → 冰箱库存。
 
-用户在网页或小程序里上传超市小票的照片（长小票可以分几张拍，相邻的有重叠），Claude Sonnet 5.5
-（自适应思考，effort high）读出每一行：抵掉收银员取消的、合并重复买的、跳过折扣行，挑出该进库存的东西，
+用户在网页或小程序里上传超市小票的照片（长小票可以分几张拍，相邻的有重叠），Claude（设置里选，默认
+Sonnet 5.5、effort high）读出每一行：抵掉收银员取消的、合并重复买的、跳过折扣行，挑出该进库存的东西，
 估一个保质期，直接加进库存（到期日标“估算”）；不放的（酒、宠物食品、常温久放的）列出来写明原因。
 
-不管语音那边设置的是哪家 AI，小票都用 Claude Sonnet 5.5（要 Anthropic key）：要看图，还要想清楚取消、
-重复和照片重叠，快模型容易算错。一张小票通常要一两分钟。
+小票只能选 Claude（要 Anthropic key，ai_models.choice("receipt")）：要看图，还要想清楚取消、
+重复和照片重叠，快模型、不思考容易算错。Sonnet 5.5 + high 一张小票通常要一两分钟。
 
 每张小票记一条（receipts 表）：网页冰箱页能看到放了什么、跳过了什么，也能整张撤销（删掉它加进来的、还在库存里的）。
 """
@@ -27,18 +27,16 @@ import anthropic
 from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel, Field, ValidationError
 
-from . import clock, db, inventory, llm
+from . import ai_models, clock, db, inventory, llm
 from .inventory import ItemOp
 
 log = logging.getLogger("fridge.receipts")
 
-MODEL = "claude-sonnet-5-5"
-EFFORT = "high"
 MAX_TOKENS = 32_000
 TIMEOUT_S = 600.0
 MAX_PHOTOS = 8
 MAX_PHOTO_BYTES = 30 * 1024 * 1024
-# Sonnet 5.5 看图的上限：长边 2576 像素、每张 4784 个图像 token（每 28×28 像素一个）；超了 API 会自己缩，
+# Sonnet 5.5（Opus 5.5 / Fable 5.2 一样）看图的上限：长边 2576 像素、每张 4784 个图像 token（每 28×28 像素一个）；超了 API 会自己缩，
 # 这里先缩好再发，省上传。
 MAX_EDGE = 2576
 MAX_VISUAL_TOKENS = 4784
@@ -162,7 +160,7 @@ def _qty_text(quantity: float | None, unit: str | None) -> str:
 # ---------------------------------------------------------------- 照片
 
 def prepare_photo(data: bytes) -> bytes:
-    """转正（手机照片的 EXIF 方向）、缩到 Sonnet 看图的上限以内，存成 JPEG。打不开抛 ReceiptError。"""
+    """转正（手机照片的 EXIF 方向）、缩到 Claude 看图的上限以内，存成 JPEG。打不开抛 ReceiptError。"""
     if len(data) > MAX_PHOTO_BYTES:
         raise ReceiptError("有一张照片太大了（超过 30MB）")
     try:
@@ -198,10 +196,11 @@ def _habits(limit: int = 40) -> str:
 
 
 def read(photos: list[bytes]) -> tuple[ReceiptReading, dict[str, Any]]:
-    """把照片交给 Claude Sonnet 读，返回 (结果, 用量信息)。失败抛 ReceiptError / llm.LLMError。"""
+    """把照片交给 Claude 读，返回 (结果, 用量信息)。失败抛 ReceiptError / llm.LLMError。"""
     key = db.get_setting("anthropic_api_key").strip()
     if not key:
-        raise ReceiptError("读小票要用 Claude Sonnet：请先在“设置 → AI”里填 Anthropic API key（语音可以继续用 DeepSeek）。")
+        raise ReceiptError("读小票要用 Claude：请先在“设置 → AI”里填 Anthropic API key（语音可以继续用 DeepSeek）。")
+    model, effort = ai_models.choice("receipt")
     images = [prepare_photo(p) for p in photos]
     today = clock.today()
     content: list[dict[str, Any]] = [
@@ -220,18 +219,16 @@ def read(photos: list[bytes]) -> tuple[ReceiptReading, dict[str, Any]]:
     for attempt in range(2):
         try:
             message = client.beta.messages.parse(
-                model=MODEL, max_tokens=MAX_TOKENS, system=SYSTEM,
+                model=model, max_tokens=MAX_TOKENS, system=SYSTEM,
                 messages=[{"role": "user", "content": content}],
-                output_format=ReceiptReading,
-                thinking={"type": "adaptive"}, output_config={"effort": EFFORT},
-                **llm._fallback_kwargs(MODEL),
+                output_format=ReceiptReading, **llm.claude_params(model, effort),
             )
         except (ValidationError, ValueError) as exc:
             log.warning("receipt output invalid (attempt %d): %s", attempt + 1, exc)
             continue
         except Exception as exc:  # noqa: BLE001 - 统一映射成可展示的错误
             log.warning("receipt call failed: %s", exc)
-            raise llm._map_error(exc, "claude", MODEL) from exc
+            raise llm._map_error(exc, "claude", model) from exc
         if message.stop_reason == "refusal":
             raise ReceiptError("Claude 拒绝处理这几张照片，换一张清楚点的小票照片试试。")
         if message.stop_reason == "max_tokens":
@@ -247,7 +244,7 @@ def read(photos: list[bytes]) -> tuple[ReceiptReading, dict[str, Any]]:
         reading = parsed if isinstance(parsed, ReceiptReading) else ReceiptReading.model_validate(parsed)
         u = getattr(message, "usage", None)
         usage = {"in": int(getattr(u, "input_tokens", 0) or 0), "out": int(getattr(u, "output_tokens", 0) or 0)}
-        return reading, {"model": getattr(message, "model", "") or MODEL, "usage": usage, "effort": EFFORT,
+        return reading, {"model": getattr(message, "model", "") or model, "usage": usage, "effort": effort,
                          "seconds": round(time.monotonic() - started, 1)}
     raise ReceiptError("Claude 返回的结果不完整，请再传一次。")
 

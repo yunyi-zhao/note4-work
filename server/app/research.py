@@ -1,14 +1,14 @@
-"""联网查询：需要实时信息的问题交给 Claude Sonnet 5.5，带联网搜索在后台查。
+"""联网查询：需要实时信息的问题交给 Claude（设置里选模型，默认 Sonnet 5.5），带联网搜索在后台查。
 
 流程：
   快模型（DeepSeek / Haiku）在同一次调用里判断要不要联网，要的话填 escalate（查什么）→
-  设备先显示、朗读“好的，我查一下” → 这里起后台线程调 Sonnet（web_search 是服务端工具，
+  设备先显示、朗读“好的，我查一下” → 这里起后台线程调 Claude（web_search 是服务端工具，
   搜索在 Anthropic 那边执行，一次请求里可以搜好几次）→ 结果写进 research 表，并提前合成朗读 →
   设备每 2 秒问一次 /api/device/task/{id}，查好了就显示、朗读；设备等不及睡着了，
   下次醒来同步时从 /api/device/config 的 result 字段拿到。网页上的文字指令也能触发，结果记在总览的记录里。
 回答引用的网页记在 detail.sources：设备显示查询结果时手机碰 NFC 打开第一个，总览的记录里列出全部。
 
-Sonnet 5.5 不能关思考、不能强制调用工具，用 effort 控制想多久（设置里默认 low，最快）；
+模型和思考力度按设置（ai_models.choice("research")，默认 Sonnet 5.5 + low，最快）；
 联网结果带引用，和结构化输出不能同时用，所以这里让它直接输出一段口语中文。
 """
 
@@ -25,15 +25,16 @@ from typing import Any
 
 import anthropic
 
-from . import audio, clock, db, deepseek, llm, weather
+from . import ai_models, audio, clock, db, deepseek, llm, weather
 
 log = logging.getLogger("fridge.research")
 
-MODEL = "claude-sonnet-5-5"
 TOOLS = [{"type": "web_search_20260209", "name": "web_search"}]
 MAX_TOKENS = 8000
+MAX_TOKENS_DEEP = 32000   # xhigh / max 思考得多
 MAX_CONTINUE = 2          # 服务端搜索循环到上限（pause_turn）时最多接着跑几次
 TIMEOUT_S = 180.0
+TIMEOUT_DEEP_S = 600.0
 DELIVER_WITHIN_S = 12 * 3600  # 设备醒来时只补送 12 小时内的结果
 DEVICE_AUDIO_RATE = 16_000
 AUDIO_WAIT_S = 25.0
@@ -137,7 +138,7 @@ def _run(task_id: str) -> None:
     if t is None:
         return
     t0 = time.monotonic()
-    detail: dict[str, Any] = {"model": MODEL}
+    detail: dict[str, Any] = {"model": ai_models.choice("research")[0]}
     try:
         answer, info = ask(t.question, t.task)
         status = "done"
@@ -185,15 +186,17 @@ def audio_for(task_id: str, wait_s: float = AUDIO_WAIT_S) -> bytes | None:
     return _audio.get(key, wait_s=wait_s)
 
 
-# ---------------------------------------------------------------- 调 Sonnet
+# ---------------------------------------------------------------- 调 Claude 联网查
 
 def ask(question: str, task: str) -> tuple[str, dict[str, Any]]:
-    """同步调用 Sonnet + 联网搜索，返回 (口语回答, 统计)。失败抛 llm.LLMError。"""
+    """同步调用 Claude + 联网搜索，返回 (口语回答, 统计)。失败抛 llm.LLMError。"""
     key = db.get_setting("anthropic_api_key").strip()
     if not key:
         raise llm.LLMError("还没有填写 Anthropic API key，没法联网查。")
-    client = llm._client(key, None).with_options(timeout=anthropic.Timeout(TIMEOUT_S, connect=10.0))
-    effort = db.get_setting("research_effort").strip() or "low"
+    model, effort = ai_models.choice("research")
+    deep = effort in ("xhigh", "max")
+    client = llm._client(key, None).with_options(
+        timeout=anthropic.Timeout(TIMEOUT_DEEP_S if deep else TIMEOUT_S, connect=10.0))
     now = clock.now()
     place = weather.current_place()
     user = (f"现在：{now:%Y-%m-%d %H:%M}（{clock.weekday_cn(now.date())}），时区 {clock.tz_name()}；"
@@ -206,8 +209,8 @@ def ask(question: str, task: str) -> tuple[str, dict[str, Any]]:
     try:
         for _ in range(MAX_CONTINUE + 1):
             msg = client.beta.messages.create(
-                model=MODEL, max_tokens=MAX_TOKENS, system=SYSTEM, messages=messages, tools=TOOLS,
-                output_config={"effort": effort})
+                model=model, max_tokens=MAX_TOKENS_DEEP if deep else MAX_TOKENS, system=SYSTEM, messages=messages, tools=TOOLS,
+                **llm.claude_params(model, effort))
             usage["in"] += int(getattr(msg.usage, "input_tokens", 0) or 0)
             usage["out"] += int(getattr(msg.usage, "output_tokens", 0) or 0)
             assistant_blocks += list(msg.content)
@@ -217,7 +220,7 @@ def ask(question: str, task: str) -> tuple[str, dict[str, Any]]:
             # 服务端搜索循环到了上限：把到目前为止的回答原样带回去，服务端会接着做（不要另加“继续”）
             messages = [messages[0], {"role": "assistant", "content": list(assistant_blocks)}]
     except Exception as exc:  # noqa: BLE001
-        raise llm._map_error(exc, "claude", MODEL) from exc
+        raise llm._map_error(exc, "claude", model) from exc
     if stop == "refusal":
         raise llm.LLMError("Claude 拒绝查这个问题。")
     answer = clean(final_text(assistant_blocks))
@@ -225,7 +228,7 @@ def ask(question: str, task: str) -> tuple[str, dict[str, Any]]:
         raise llm.LLMError("没查到能用的结果，换个问法试试。")
     searches = sum(1 for b in assistant_blocks
                    if getattr(b, "type", "") == "server_tool_use" and getattr(b, "name", "") == "web_search")
-    return answer, {"usage": usage, "searches": searches, "effort": effort, "stop": stop,
+    return answer, {"model": model, "usage": usage, "searches": searches, "effort": effort, "stop": stop,
                     "sources": sources(assistant_blocks)}
 
 

@@ -4,7 +4,7 @@
 - 用 Claude Agent SDK 开 Claude Code 会话，带 --chrome（Claude in Chrome 扩展）：用的是用户 Chrome 里的
   真实浏览器（超市网站挡机器人，直接抓网页抓不到）。Claude in Chrome 只认 claude.ai 登录（API key 登录时
   Claude Code 会关掉它），所以这一步走这台电脑 Claude Code 的 claude.ai 登录额度，不走设置里的 Anthropic key。
-- 模型 Claude Sonnet 5.5，effort high。只给读网页的浏览器工具（开 / 关自己的标签页、打开网址、读页面、找元素），
+- 模型和思考力度按设置（ai_models.choice("receipt_web")，默认 Sonnet 5.5、effort high）。只给读网页的浏览器工具（开 / 关自己的标签页、打开网址、读页面、找元素），
   不给点击、填表、执行 JS；打开网址由钩子限制在这家超市的域名里。不加载用户的 Claude Code 设置（钩子、权限）
   和 claude.ai 连接器。
 - 每批 6 样开一个新会话（页面文字很长，一个会话查三十样上下文会爆）。后台线程跑，一张小票几分钟到十几分钟；
@@ -29,14 +29,12 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field, ValidationError
 
-from . import clock, db, inventory, receipts
+from . import ai_models, clock, db, inventory, receipts
 from .inventory import ItemOp
 from .receipts import ReceiptItem
 
 log = logging.getLogger("fridge.receipt_web")
 
-MODEL = "claude-sonnet-5-5"
-EFFORT = "high"
 BATCH = 6
 MAX_TURNS = 80            # 每批
 BUDGET_USD = 4.0          # 每批（Claude Code 自己估的费用；走订阅额度，防止跑飞）
@@ -191,7 +189,7 @@ def _allowed_url(url: str, store: Store) -> bool:
     return host == store.domain or host.endswith("." + store.domain)
 
 
-async def _run_batch(store: Store, prompt: str) -> tuple[WebBatch, dict[str, Any]]:
+async def _run_batch(store: Store, prompt: str, model: str, effort: str) -> tuple[WebBatch, dict[str, Any]]:
     from claude_agent_sdk import ClaudeAgentOptions, HookMatcher, ResultMessage, query
 
     async def guard(data: dict[str, Any], _tool_use_id: str | None, _ctx: Any) -> dict[str, Any]:
@@ -203,7 +201,7 @@ async def _run_batch(store: Store, prompt: str) -> tuple[WebBatch, dict[str, Any
 
     WORKDIR.mkdir(parents=True, exist_ok=True)
     options = ClaudeAgentOptions(
-        model=MODEL, effort=EFFORT, thinking={"type": "adaptive"},
+        model=model, effort=effort, thinking={"type": "adaptive"},
         system_prompt=SYSTEM,
         allowed_tools=TOOLS, permission_mode="dontAsk",
         disallowed_tools=["Bash", "Write", "Edit", "NotebookEdit", "WebFetch", "WebSearch", "Task", "Agent"],
@@ -276,6 +274,7 @@ def mark_interrupted() -> None:
 def _run(receipt_id: int, store: Store) -> None:
     started = time.monotonic()
     web: dict[str, Any] = {}
+    model, effort = ai_models.choice("receipt_web")
     try:
         rec = receipts.get(receipt_id)
         assert rec is not None
@@ -289,7 +288,7 @@ def _run(receipt_id: int, store: Store) -> None:
         batches = [indexed[i:i + BATCH] for i in range(0, len(indexed), BATCH)] or [[]]
         for n, batch in enumerate(batches):
             prompt = _prompt(store, bought, batch, skipped if n == len(batches) - 1 else [])
-            result, info = _arun(asyncio.wait_for(_run_batch(store, prompt), BATCH_TIMEOUT_S))
+            result, info = _arun(asyncio.wait_for(_run_batch(store, prompt, model, effort), BATCH_TIMEOUT_S))
             cost += info["cost_usd"]
             turns += info["turns"]
             if not result.browser_ok and not any(c.found for c in result.checks):
@@ -304,7 +303,7 @@ def _run(receipt_id: int, store: Store) -> None:
         changes, applied_at = apply(receipt_id, checks, adds)
         web.update(status="done", finished_at=db.now_iso(), applied_at=applied_at, seconds=round(time.monotonic() - started),
                    checks=[c.model_dump() for c in checks], added=[a.model_dump() for a in adds], changes=changes,
-                   model=MODEL, effort=EFFORT)
+                   model=model, effort=effort)
         _save_web(receipt_id, web)
         found = sum(c.found for c in checks)
         db.log_event("receipt", None,

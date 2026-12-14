@@ -29,7 +29,7 @@ from typing import Any
 from PIL import Image, ImageDraw
 from pydantic import BaseModel, Field, ValidationError
 
-from . import assistant, clock, db, deepseek, llm, pages, render, research, todos, weather
+from . import ai_models, assistant, clock, db, deepseek, llm, pages, render, research, todos, weather
 
 log = logging.getLogger("fridge.offline")
 
@@ -60,6 +60,13 @@ def _host() -> str:
     return deepseek.BASE_URL.split("://", 1)[-1].rstrip("/")
 
 
+def model() -> str:
+    """设备离线时用的 DeepSeek 模型：语音指令选的是 DeepSeek 就用同一个，选的是 Claude 就用 Flash。
+    离线一律不思考（才能强制调用 respond，也快）。"""
+    m = llm.current_model()
+    return m if ai_models.provider(m) == "deepseek" else "deepseek-flash"
+
+
 def _respond_tool() -> dict[str, Any]:
     return {
         "name": "respond",
@@ -79,7 +86,7 @@ def _parts() -> dict[str, Any]:
         "用户说：{{TEXT}}",
     ]
     request = {
-        "model": llm.current_model("deepseek"),
+        "model": model(),
         "max_tokens": 4000,
         "system": assistant.system_prompt() + OFFLINE_NOTE,
         "messages": [{"role": "user", "content": "\n".join(lines)}],
