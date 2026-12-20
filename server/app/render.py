@@ -1,4 +1,4 @@
-"""墨水屏绘图基础：字体、画布、页眉页脚、标签、天气图标、大号时钟字模、状态条。
+"""墨水屏绘图基础：字体、画布、页眉页脚、标签、大号时钟字模、状态条。
 
 设备帧格式（与 zectrix_epd 驱动一致）：逐行、每字节 8 像素、高位在左、1=白 0=黑，共 15000 字节。
 文字一律关闭抗锯齿（fontmode "1"），墨水屏没有灰度，抗锯齿出来的灰边会变成毛刺。
@@ -98,8 +98,7 @@ class VoiceView:
     reply: str = ""
     changes: list[str] = field(default_factory=list)
     error: bool = False
-    kind: str = "voice"  # voice / research（联网查询结果：标题不同，回答可以更长）
-    link: str = ""       # 联网查询的来源网页：手机碰 NFC 打开它（nfc.py）
+    kind: str = "voice"  # voice / claude（Claude Code 提醒：显示 Claude 页）
 
 
 def new_canvas() -> tuple[Image.Image, ImageDraw.ImageDraw]:
@@ -110,7 +109,7 @@ def new_canvas() -> tuple[Image.Image, ImageDraw.ImageDraw]:
 
 
 def frame_png(data: bytes) -> bytes:
-    """设备帧（1bpp，W×H）转 PNG，给网页和小程序预览。"""
+    """设备帧（1bpp，W×H）转 PNG，给网页预览。"""
     import io
     buf = io.BytesIO()
     Image.frombytes("1", (W, H), data).convert("L").save(buf, "PNG")
@@ -226,94 +225,6 @@ def draw_badge(draw: ImageDraw.ImageDraw, right_x: int, cy: int, text: str, inve
     return x1 - x0
 
 
-def draw_loc_tag(draw: ImageDraw.ImageDraw, x: int, cy: int, location: str) -> int:
-    ch = {"冷藏": "藏", "冷冻": "冻"}.get(location, "他")
-    f = font("small", 14)
-    if location == "冷冻":
-        draw.rectangle((x, cy - 9, x + 18, cy + 9), fill=BLACK)
-        draw.text((x + 2, cy - 7), ch, font=f, fill=WHITE)
-    else:
-        draw.rectangle((x, cy - 9, x + 18, cy + 9), outline=BLACK)
-        draw.text((x + 2, cy - 7), ch, font=f, fill=BLACK)
-    return 18
-
-
-# ---------------------------------------------------------------- weather icons
-
-def _cloud(draw: ImageDraw.ImageDraw, x: int, y: int, s: int, fill: int = BLACK) -> None:
-    """在 (x, y, x+s, y+0.6s) 里画一朵实心云。"""
-    h = int(s * 0.6)
-    draw.ellipse((x, y + h * 0.35, x + s * 0.45, y + h), fill=fill)
-    draw.ellipse((x + s * 0.22, y, x + s * 0.72, y + h * 0.85), fill=fill)
-    draw.ellipse((x + s * 0.5, y + h * 0.25, x + s, y + h), fill=fill)
-    draw.rectangle((x + s * 0.2, y + h * 0.6, x + s * 0.8, y + h), fill=fill)
-
-
-def _sun(draw: ImageDraw.ImageDraw, cx: float, cy: float, r: float, width: int) -> None:
-    draw.ellipse((cx - r, cy - r, cx + r, cy + r), outline=BLACK, width=width)
-    for i in range(8):
-        a = i * math.pi / 4
-        draw.line((cx + math.cos(a) * r * 1.45, cy + math.sin(a) * r * 1.45,
-                   cx + math.cos(a) * r * 2.0, cy + math.sin(a) * r * 2.0), fill=BLACK, width=width)
-
-
-def _moon(draw: ImageDraw.ImageDraw, cx: float, cy: float, r: float) -> None:
-    """实心月牙：黑圆挖掉右上偏移的白圆。"""
-    draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=BLACK)
-    o = r * 0.55
-    draw.ellipse((cx - r + o, cy - r - o * 0.4, cx + r + o, cy + r - o * 0.4), fill=WHITE)
-
-
-def draw_weather_icon(draw: ImageDraw.ImageDraw, x: int, y: int, s: int, kind: str) -> None:
-    """在 s×s 的方框里画天气图标（纯黑白矢量形状）。夜里晴 / 少云用 moon / partly_night。"""
-    lw = max(2, s // 16) if s >= 32 else 1  # 小图标（逐小时）线细一点，不然雨点糊成一块
-    if kind == "sun":
-        _sun(draw, x + s / 2, y + s / 2, s * 0.2, lw)
-    elif kind == "moon":
-        _moon(draw, x + s / 2, y + s / 2, s * 0.34)
-    elif kind == "partly_night":
-        _moon(draw, x + s * 0.36, y + s * 0.34, s * 0.24)
-        cx, cy, cs = x + int(s * 0.25), y + int(s * 0.38), int(s * 0.75)
-        _cloud(draw, cx - 2, cy - 2, cs + 4, fill=WHITE)  # 白边把云和月牙分开
-        _cloud(draw, cx, cy, cs)
-    elif kind == "partly":
-        _sun(draw, x + s * 0.35, y + s * 0.35, s * 0.15, lw)
-        _cloud(draw, x + int(s * 0.25), y + int(s * 0.38), int(s * 0.75))
-    elif kind == "fog":
-        for i in range(4):
-            yy = y + s * (0.25 + i * 0.17)
-            draw.line((x + s * (0.1 + 0.05 * (i % 2)), yy, x + s * (0.9 - 0.05 * (i % 2)), yy),
-                      fill=BLACK, width=lw + 1)
-    else:
-        _cloud(draw, x + int(s * 0.05), y + int(s * 0.08), int(s * 0.9))
-        top = y + s * 0.68
-        if kind == "rain":
-            for i in range(3):
-                xx = x + s * (0.28 + i * 0.22)
-                draw.line((xx, top, xx - s * 0.08, top + s * 0.26), fill=BLACK, width=lw)
-        elif kind == "drizzle":
-            for i in range(3):
-                xx = x + s * (0.28 + i * 0.22)
-                for j in range(2):
-                    yy = top + s * (0.06 + j * 0.15)
-                    r = max(1, lw // 2 + 1)
-                    draw.ellipse((xx - r - j * s * 0.04, yy - r, xx + r - j * s * 0.04, yy + r), fill=BLACK)
-        elif kind == "snow":
-            for i in range(3):
-                cx, cy, r = x + s * (0.28 + i * 0.22), top + s * 0.15, s * 0.07
-                for a in (0, math.pi / 3, 2 * math.pi / 3):
-                    draw.line((cx - math.cos(a) * r, cy - math.sin(a) * r, cx + math.cos(a) * r,
-                               cy + math.sin(a) * r), fill=BLACK, width=max(1, lw - 1))
-        elif kind == "thunder":
-            bx = x + s * 0.5
-            draw.polygon([(bx + s * 0.05, top - s * 0.02), (bx - s * 0.12, top + s * 0.18), (bx, top + s * 0.18),
-                          (bx - s * 0.07, top + s * 0.32), (bx + s * 0.14, top + s * 0.1),
-                          (bx + s * 0.02, top + s * 0.1)], fill=BLACK)
-
-
-# ---------------------------------------------------------------- big clock
-
-@lru_cache(maxsize=4)
 def clock_glyphs(size: int = CLOCK_FONT_SIZE, height: int = CLOCK_RECT[3]) -> dict[str, Image.Image]:
     """首页大号时钟的字模（数字等宽），后端画首页和设备本地走时用同一套，保证完全一致。"""
     f = font("bold", size)

@@ -1,10 +1,11 @@
-"""时间和时区：后端所有“现在几点 / 今天”都按设置的时区算（默认跟随天气地点，再默认 Europe/London）。
+"""时间和时区：后端所有“现在几点 / 今天”都按设置的时区算（默认跟随这台电脑的时区，认不出再用 Europe/London）。
 
 设备端用 POSIX TZ 串（从 tzdata 的 TZif 文件末尾读出）自己走时、自动切夏令时。
 """
 
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -12,6 +13,7 @@ from contextvars import ContextVar
 from datetime import date, datetime, timedelta
 from functools import lru_cache
 from importlib import resources
+from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import lunardate
@@ -30,8 +32,66 @@ COMMON_TIMEZONES = [
 ]
 
 
+# Windows 时区名（注册表 TimeZoneKeyName）→ IANA 名；只列常见的，认不出就用 DEFAULT_TZ（设置里可以手选）
+_WINDOWS_TZ = {
+    "GMT Standard Time": "Europe/London", "Greenwich Standard Time": "Atlantic/Reykjavik",
+    "W. Europe Standard Time": "Europe/Berlin", "Romance Standard Time": "Europe/Paris",
+    "Central Europe Standard Time": "Europe/Budapest", "Central European Standard Time": "Europe/Warsaw",
+    "FLE Standard Time": "Europe/Helsinki", "GTB Standard Time": "Europe/Bucharest",
+    "Russian Standard Time": "Europe/Moscow", "Turkey Standard Time": "Europe/Istanbul",
+    "China Standard Time": "Asia/Shanghai", "Taipei Standard Time": "Asia/Taipei",
+    "Singapore Standard Time": "Asia/Singapore", "Tokyo Standard Time": "Asia/Tokyo",
+    "Korea Standard Time": "Asia/Seoul", "Arabian Standard Time": "Asia/Dubai",
+    "India Standard Time": "Asia/Kolkata", "AUS Eastern Standard Time": "Australia/Sydney",
+    "W. Australia Standard Time": "Australia/Perth", "New Zealand Standard Time": "Pacific/Auckland",
+    "Eastern Standard Time": "America/New_York", "Central Standard Time": "America/Chicago",
+    "Mountain Standard Time": "America/Denver", "Pacific Standard Time": "America/Los_Angeles",
+    "E. South America Standard Time": "America/Sao_Paulo", "UTC": "UTC", "Coordinated Universal Time": "UTC",
+}
+
+
+def _valid(name: str | None) -> str | None:
+    if not name:
+        return None
+    try:
+        ZoneInfo(name)
+        return name
+    except (ZoneInfoNotFoundError, ValueError):
+        return None
+
+
+@lru_cache(maxsize=1)
+def system_tz() -> str | None:
+    """这台电脑设的时区（IANA 名）；认不出返回 None。Windows 读注册表，Ubuntu 读 /etc/timezone 或 /etc/localtime。"""
+    if os.name == "nt":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                r"SYSTEM\CurrentControlSet\Control\TimeZoneInformation") as k:
+                key_name = str(winreg.QueryValueEx(k, "TimeZoneKeyName")[0]).strip("\x00 ")
+        except OSError:
+            return None
+        return _valid(_WINDOWS_TZ.get(key_name))
+    env = os.environ.get("TZ", "").lstrip(":")
+    if _valid(env):
+        return env
+    try:
+        name = Path("/etc/timezone").read_text(encoding="utf-8").strip()
+        if _valid(name):
+            return name
+    except OSError:
+        pass
+    try:
+        target = os.path.realpath("/etc/localtime")
+    except OSError:
+        return None
+    if "zoneinfo/" in target:
+        return _valid(target.split("zoneinfo/", 1)[1])
+    return None
+
+
 def tz_name() -> str:
-    name = db.get_setting("timezone").strip() or db.get_setting("weather_tz").strip() or DEFAULT_TZ
+    name = db.get_setting("timezone").strip() or system_tz() or DEFAULT_TZ
     try:
         ZoneInfo(name)
         return name
@@ -48,7 +108,7 @@ _AT: ContextVar[float | None] = ContextVar("clock_at", default=None)
 
 @contextmanager
 def at(epoch_s: float) -> Iterator[None]:
-    """在这段代码里把“现在”当成 epoch_s：补执行设备离线时说的话，按说话那一刻算日期、计时（见 offline.py）。"""
+    """在这段代码里把“现在”当成 epoch_s（测试用）。"""
     token = _AT.set(float(epoch_s))
     try:
         yield

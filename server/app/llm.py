@@ -1,140 +1,96 @@
-"""AI 提供方抽象：Claude（Anthropic API）或 DeepSeek（它的 Anthropic 兼容接口），对外只有一个
-structured()：给 system + 用户内容 + Pydantic 结构，返回校验过的结构化结果。
-
-用哪个模型、思考多少按设置（ai_models.choice("assistant")，网页设置 / 控制台 / 小程序里选）。
-- Claude：结构化输出（output_format=Pydantic 模型），思考参数见 claude_params；
-  Sonnet 5.5 / Opus 5.5 / Fable 5.2 开服务端 fallback（Haiku 5.5 没有）。
-- DeepSeek：兼容接口不支持结构化输出参数，所以定义一个 respond 工具，参数结构就是要的结果。
-  不思考时 tool_choice 指定它；思考模式下不能指定（400），只能 auto，靠工具说明要求它调用。
-  和语音识别 / 合成共用同一个 DeepSeek key。
-"""
+"""DeepSeek Flash 的 Messages 接口。只向 DeepSeek 发送本地设置的 key。"""
 
 from __future__ import annotations
 
 import copy
-import functools
 import logging
 import threading
+import time
 from typing import Any, TypeVar
 
-import anthropic
 import httpx
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
-from . import ai_models, db
+from . import ai_models, db, deepseek
 
 log = logging.getLogger("fridge.llm")
 T = TypeVar("T", bound=BaseModel)
-
-PROVIDERS = {"claude": "Claude（Anthropic）", "deepseek": "DeepSeek"}
-DEEPSEEK_BASE_URL = "https://api.deepseek.com/anthropic"
-
-_FALLBACK_BETA = "server-side-fallback-2026-07-01"
-_FALLBACK_MODELS = ("claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2")  # Haiku 5.5 没有服务端 fallback
-_MAX_TOKENS = 16_000
-_MAX_TOKENS_DEEP = 32_000      # xhigh / max 思考得多，给足
-_TIMEOUT_DEEP_S = 240.0        # xhigh / max 可能要几分钟（设备只等 60 秒，网页文字指令能等）
+MESSAGES_PATH = "/anthropic/v1/messages"
+_http = httpx.Client(limits=httpx.Limits(max_connections=20, max_keepalive_connections=5, keepalive_expiry=120.0))
+_usage = threading.local()
 
 
 class LLMError(Exception):
     """可以直接展示给用户的错误。"""
 
 
-def provider() -> str:
-    """语音 / 文字指令现在用的是哪家。"""
-    return ai_models.provider(current_model())
-
-
-def current_model() -> str:
-    """语音 / 文字指令现在用的模型。"""
-    return ai_models.choice("assistant")[0]
-
-
-def _fallback_kwargs(model: str) -> dict[str, Any]:
-    if model in _FALLBACK_MODELS:
-        return {"betas": [_FALLBACK_BETA], "fallbacks": "default"}
-    return {}
-
-
-def claude_params(model: str, effort: str) -> dict[str, Any]:
-    """Claude 请求的思考参数（thinking + output_config.effort + fallback）。effort 是 ai_models 里的一档。
-
-    “不思考”：Haiku 5.5 发 thinking disabled（只在 effort ≤ high 时收）；Sonnet 5.5 不收 disabled，要发
-    between_tools（同样 ≤ high），而且 fallback 模型不认它，所以这时不开 fallback。Opus 5.5 / Fable 5.2 没有“不思考”。
-    """
-    if effort == "off":
-        if model == "claude-sonnet-5-5":
-            return {"thinking": {"type": "between_tools"}, "output_config": {"effort": "low"}}
-        return {"thinking": {"type": "disabled"}, "output_config": {"effort": "low"}, **_fallback_kwargs(model)}
-    return {"thinking": {"type": "adaptive"}, "output_config": {"effort": effort}, **_fallback_kwargs(model)}
-
-
-def _deep(effort: str) -> bool:
-    return effort in ("xhigh", "max")
-
-
-@functools.lru_cache(maxsize=8)
-def _client(api_key: str, base_url: str | None) -> anthropic.Anthropic:
-    # SDK 自己会重试连接错误、408/409/429/5xx。
-    # 空闲连接多留一会儿（默认 5 秒就断），隔几十秒说下一句时省掉重新握手。
-    http = anthropic.DefaultHttpxClient(
-        limits=httpx.Limits(max_connections=20, max_keepalive_connections=5, keepalive_expiry=120.0))
-    return anthropic.Anthropic(api_key=api_key, base_url=base_url, max_retries=2, http_client=http,
-                               timeout=anthropic.Timeout(60.0, connect=10.0))
-
-
-_usage = threading.local()
-
-
 def take_usage() -> dict[str, int]:
-    """取出（并清空）本线程上一次调用的 token 用量。"""
-    u = getattr(_usage, "value", None) or {}
+    """取出并清空本线程最近一次结构化调用的用量。"""
+    usage = getattr(_usage, "value", None) or {}
     _usage.value = None
-    return u
+    return usage
 
 
-def _record_usage(message: Any) -> None:
-    u = getattr(message, "usage", None)
-    if u is not None:
-        _usage.value = {"in": int(getattr(u, "input_tokens", 0) or 0),
-                        "out": int(getattr(u, "output_tokens", 0) or 0)}
+def usage_of(message: dict[str, Any]) -> dict[str, int]:
+    usage = message.get("usage") or {}
+    return {"in": int(usage.get("input_tokens") or 0), "out": int(usage.get("output_tokens") or 0)}
 
 
-def _require_client(p: str) -> anthropic.Anthropic:
-    if p == "deepseek":
-        key = db.get_setting("deepseek_api_key").strip()
-        if not key:
-            raise LLMError("还没有填写 DeepSeek API key，请在网页设置里填写。")
-        return _client(key, DEEPSEEK_BASE_URL)
-    key = db.get_setting("anthropic_api_key").strip()
+def _post(path: str, payload: dict[str, Any], timeout: float) -> dict[str, Any]:
+    key = db.get_setting("deepseek_api_key").strip()
     if not key:
-        raise LLMError("还没有填写 Anthropic API key，请在网页设置里填写，或把 AI 换成 DeepSeek。")
-    return _client(key, None)
+        raise LLMError("还没有填写 DeepSeek API key，请在网页设置里填写。")
+    headers = {"x-api-key": key}
+    for attempt in range(3):
+        try:
+            response = _http.post(deepseek.BASE_URL + path, headers=headers, json=payload,
+                                  timeout=httpx.Timeout(timeout, connect=10.0))
+        except httpx.TimeoutException as exc:
+            raise LLMError("DeepSeek 响应超时，请稍后再试。") from exc
+        except httpx.TransportError as exc:
+            if attempt == 2:
+                raise LLMError("连不上 DeepSeek，请检查电脑网络。") from exc
+        else:
+            status = response.status_code
+            if status == 200:
+                try:
+                    data = response.json()
+                except ValueError:
+                    data = None
+                if not isinstance(data, dict):
+                    raise LLMError("DeepSeek 返回格式异常，请稍后再试。")
+                return data
+            if attempt == 2 or (status not in (408, 409, 429) and status < 500):
+                errors = {400: "DeepSeek 拒绝了请求，请检查输入。", 401: "DeepSeek API key 无效，请在设置里检查。",
+                          402: "DeepSeek 账户余额不足。", 403: "这个 DeepSeek key 没有访问权限。",
+                          413: "提交的内容太大，请减少内容再试。", 429: "DeepSeek 请求太频繁，请稍后再试。"}
+                raise LLMError(errors.get(status, f"DeepSeek 暂时不可用（{status}），请稍后再试。"))
+        time.sleep(0.5 * 2**attempt)
+    raise LLMError("DeepSeek 调用失败，请稍后再试。")
 
 
-def _map_error(exc: BaseException, p: str, model: str) -> LLMError:
-    name = PROVIDERS[p].split("（")[0]
-    if isinstance(exc, LLMError):
-        return exc
-    if isinstance(exc, anthropic.AuthenticationError):
-        return LLMError(f"{name} API key 无效，请在设置里检查。")
-    if isinstance(exc, anthropic.PermissionDeniedError):
-        return LLMError(f"这个 {name} key 没有权限使用 {model}。")
-    if isinstance(exc, anthropic.NotFoundError):
-        return LLMError(f"模型 {model} 不可用，请在设置里换一个。")
-    if isinstance(exc, anthropic.RateLimitError):
-        return LLMError(f"{name} 请求太频繁，请稍后再试。")
-    if isinstance(exc, anthropic.BadRequestError):
-        return LLMError(f"{name} 拒绝了请求：{exc.message}")
-    if isinstance(exc, anthropic.APIStatusError):
-        if exc.status_code == 402:
-            return LLMError(f"{name} 账户余额不足。")
-        return LLMError(f"{name} 暂时不可用（{exc.status_code}），请稍后再试。")
-    if isinstance(exc, anthropic.APITimeoutError):
-        return LLMError(f"{name} 响应超时，请再说一次。")
-    if isinstance(exc, anthropic.APIConnectionError):
-        return LLMError(f"连不上 {name}，请检查电脑网络。")
-    return LLMError(f"{name} 调用失败，请再试一次。")
+def messages(*, effort: str, messages: list[dict[str, Any]], max_tokens: int, timeout: float,
+             system: str = "", tools: list[dict[str, Any]] | None = None,
+             tool_choice: dict[str, str] | None = None) -> dict[str, Any]:
+    """模型由这里指定，调用者只传任务内容和思考力度。"""
+    body: dict[str, Any] = {"model": ai_models.MODEL, "messages": messages, "max_tokens": max_tokens}
+    if system:
+        body["system"] = system
+    if tools:
+        body["tools"] = tools
+    if tool_choice:
+        body["tool_choice"] = tool_choice
+    if effort == "off":
+        body["thinking"] = {"type": "disabled"}
+    else:
+        body["thinking"] = {"type": "enabled"}
+        body["output_config"] = {"effort": effort}
+    msg = _post(MESSAGES_PATH, body, timeout)
+    if msg.get("stop_reason") == "refusal":
+        raise LLMError("DeepSeek 拒绝了这次请求，请调整输入后再试。")
+    if not isinstance(msg.get("content"), list) or not all(isinstance(b, dict) for b in msg["content"]):
+        raise LLMError("DeepSeek 返回格式异常，请稍后再试。")
+    return msg
 
 
 def inline_refs(schema: dict[str, Any]) -> dict[str, Any]:
@@ -159,80 +115,31 @@ def inline_refs(schema: dict[str, Any]) -> dict[str, Any]:
 
 
 def structured(system: str, user: str, schema: type[T]) -> tuple[T, str]:
-    """一次结构化调用，返回 (结果, 实际作答的模型)。失败抛 LLMError。"""
+    """用 respond 工具取得并校验结构化结果。思考模式只允许自动选工具。"""
+    _usage.value = None
     model, effort = ai_models.choice("assistant")
-    p = ai_models.provider(model)
-    client = _require_client(p)
-    if _deep(effort):
-        client = client.with_options(timeout=anthropic.Timeout(_TIMEOUT_DEEP_S, connect=10.0))
+    tool = {"name": "respond", "description": "必须调用这个工具提交完整的结构化结果。",
+            "input_schema": inline_refs(schema.model_json_schema())}
+    choice = {"type": "tool", "name": "respond"} if effort == "off" else {"type": "auto"}
+    timeout = 240.0 if effort == "max" else 60.0
+    limit = 8000 if effort == "off" else 32_000
     for attempt in range(2):
+        msg = messages(effort=effort, system=system, messages=[{"role": "user", "content": user}],
+                       tools=[tool], tool_choice=choice, max_tokens=limit, timeout=timeout)
+        _usage.value = usage_of(msg)
+        if msg.get("stop_reason") == "max_tokens":
+            continue
+        inputs = []
+        for b in msg["content"]:
+            if b.get("type") == "tool_use" and b.get("name") == "respond" and b.get("input") not in inputs:
+                inputs.append(b.get("input"))
+        if not inputs:
+            continue
         try:
-            if p == "deepseek":
-                data, answered = _deepseek(client, model, effort, system, user, schema)
-            else:
-                data, answered = _claude(client, model, effort, system, user, schema)
-            return data, answered
-        except (ValidationError, ValueError, TypeError) as exc:
-            log.warning("structured output invalid (%s, attempt %d): %s", model, attempt + 1, exc)
-        except LLMError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - 统一映射成可展示的错误
-            log.warning("LLM call failed (%s): %s", model, exc)
-            raise _map_error(exc, p, model) from exc
-    raise LLMError("AI 返回的结果格式不对，请再说一次。")
-
-
-def _claude(client: anthropic.Anthropic, model: str, effort: str, system: str, user: str,
-            schema: type[T]) -> tuple[T, str]:
-    message = client.beta.messages.parse(
-        model=model, max_tokens=_MAX_TOKENS_DEEP if _deep(effort) else _MAX_TOKENS, system=system,
-        messages=[{"role": "user", "content": user}],
-        output_format=schema, **claude_params(model, effort),
-    )
-    _record_usage(message)
-    if message.stop_reason == "refusal":
-        raise LLMError("Claude 拒绝回答这句话，换个说法试试。")
-    if message.stop_reason == "max_tokens":
-        raise ValueError("output truncated at max_tokens")
-    parsed = getattr(message, "parsed_output", None)
-    if parsed is None:
-        # 发生服务端 fallback 时答案在最后一个文本块里
-        parsed = next((b.parsed_output for b in reversed(message.content)
-                       if b.type == "text" and getattr(b, "parsed_output", None) is not None), None)
-    if parsed is None:
-        raise ValueError("no structured output")
-    data = parsed if isinstance(parsed, schema) else schema.model_validate(parsed)
-    return data, getattr(message, "model", "") or model
-
-
-def _deepseek(client: anthropic.Anthropic, model: str, effort: str, system: str, user: str,
-              schema: type[T]) -> tuple[T, str]:
-    tool = {
-        "name": "respond",
-        "description": "把你对用户这句话的处理结果交给系统执行。必须调用这个工具作答。",
-        "input_schema": inline_refs(schema.model_json_schema()),
-    }
-    if effort == "off":  # 强制调用指定工具只在非思考模式下可用
-        mode: dict[str, Any] = {"max_tokens": 8000, "tool_choice": {"type": "tool", "name": "respond"},
-                                "thinking": {"type": "disabled"}}
-    else:  # 思考模式下指定工具会 400：只能 auto，没调用就算格式不对、重试一次
-        mode = {"max_tokens": _MAX_TOKENS_DEEP, "tool_choice": {"type": "auto"}, "thinking": {"type": "adaptive"},
-                "output_config": {"effort": effort}}
-    message = client.messages.create(
-        model=model, system=system, messages=[{"role": "user", "content": user}], tools=[tool], **mode)
-    _record_usage(message)
-    if message.stop_reason == "refusal":
-        raise LLMError("DeepSeek 拒绝回答这句话，换个说法试试。")
-    inputs: list[Any] = []
-    for b in message.content:
-        if b.type == "tool_use" and b.name == "respond" and b.input not in inputs:
-            inputs.append(b.input)
-    if not inputs:
-        raise ValueError("DeepSeek did not call the respond tool")
-    results = [schema.model_validate(i) for i in inputs]
-    if len(results) > 1:
-        log.warning("DeepSeek split the answer into %d respond calls, merging", len(results))
-    return _merge_results(results), getattr(message, "model", "") or model
+            return _merge_results([schema.model_validate(value) for value in inputs]), model
+        except (ValueError, TypeError):
+            log.warning("Invalid DeepSeek structured result (attempt %d)", attempt + 1)
+    raise LLMError("DeepSeek 返回的结果不完整，请再试一次。")
 
 
 def _merge_results(results: list[T]) -> T:
@@ -253,18 +160,9 @@ def _merge_results(results: list[T]) -> T:
 
 
 def check_connection() -> str:
-    """设置页的“测试连接”：一次极小的请求，返回作答模型名。"""
-    model = current_model()
-    p = ai_models.provider(model)
-    client = _require_client(p)
-    try:
-        if p == "deepseek":
-            msg = client.messages.create(model=model, max_tokens=50, thinking={"type": "disabled"},
-                                         messages=[{"role": "user", "content": "只回复“好”。"}])
-        else:
-            msg = client.beta.messages.create(model=model, max_tokens=200, output_config={"effort": "low"},
-                                              messages=[{"role": "user", "content": "只回复“好”。"}],
-                                              **_fallback_kwargs(model))
-    except Exception as exc:  # noqa: BLE001
-        raise _map_error(exc, p, model) from exc
-    return getattr(msg, "model", "") or model
+    """设置页的连接测试也只请求 Flash。"""
+    msg = messages(effort="off", max_tokens=50, timeout=30.0,
+                   messages=[{"role": "user", "content": "只回复“好”。"}])
+    if not any(b.get("type") == "text" and b.get("text") for b in msg["content"]):
+        raise LLMError("DeepSeek 没有返回测试结果。")
+    return ai_models.MODEL

@@ -8,7 +8,7 @@ from typing import Any, Iterable, Literal
 from pydantic import BaseModel, Field
 
 from . import db
-from .inventory import ApplyResult
+from .ops import ApplyResult
 
 PROMPT_LIMIT = 80        # 最多把多少条备忘放进 AI 上下文
 PROMPT_BODY_CHARS = 240  # 每条正文最多放多少字

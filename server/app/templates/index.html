@@ -3,33 +3,31 @@
 <div class="grid">
 <div>
   <div class="card">
-    <h2>文字指令 <span class="muted" style="font-weight:400;font-size:13px">（和对着设备说话效果一样，只是不经过语音识别和朗读）</span></h2>
+    <h2>文字指令 <span class="muted" style="font-weight:400;font-size:13px">（和对着设备说话效果一样，只是不经过语音识别）</span></h2>
     <form method="post" action="/command" class="row">
       <label style="flex:1 1 300px">说点什么<input type="text" name="text" required
-        placeholder="例如：明天早上七点提醒我起床；记一下车停在B2；放了两盒牛奶；倒计时10分钟"></label>
+        placeholder="例如：明天下午三点提醒我开评审会；记一下测试服务器的地址是 10.0.0.8；Claude 做完了吗"></label>
       <button type="submit">执行</button>
     </form>
   </div>
 
   <div class="card" id="today">
     <h2>今天</h2>
-    {% if timer %}<p>⏱ {{ timer }} <form method="post" action="/timer/cancel" style="display:inline"><button class="ghost" type="submit">取消计时</button></form></p>{% endif %}
     {% if today_todos %}
     <table>
       {% for t in today_todos %}
       <tr><td style="width:110px">{% if t.overdue() %}<span class="tag d-urgent">过期</span>{% endif %} {{ t.due_text() }}</td>
-          <td>{{ t.title }}{% if t.remind %} <span class="tag">响铃</span>{% endif %}</td></tr>
+          <td>{{ t.title }}{% if t.remind %} <span class="tag">到点提醒</span>{% endif %}</td></tr>
       {% endfor %}
     </table>
-    {% else %}<p class="muted">今天没有待办。</p>{% endif %}
-    {% if soon %}<p style="margin-bottom:0">冰箱快过期：{% for it in soon %}<span class="tag {{ 'd-urgent' if (it.days_left() is not none and it.days_left() <= 1) else 'd-soon' }}">{{ it.name }} {{ days_text(it.days_left()) }}</span> {% endfor %}</p>{% endif %}
+    {% else %}<p class="muted">今天没有安排。</p>{% endif %}
   </div>
 
   <div class="card">
     <h2>接下来的提醒</h2>
     {% if upcoming %}
-    <table>{% for a in upcoming %}<tr><td style="width:140px">{{ a.local().strftime('%m-%d') }} {{ fmt_hm(a.local()) }}</td><td>{{ a.title }}</td><td class="muted">{{ '计时' if a.kind == 'timer' else '待办' }}</td></tr>{% endfor %}</table>
-    {% else %}<p class="muted">48 小时内没有要响的提醒。</p>{% endif %}
+    <table>{% for a in upcoming %}<tr><td style="width:140px">{{ a.local().strftime('%m-%d') }} {{ fmt_hm(a.local()) }}</td><td>{{ a.title }}</td></tr>{% endfor %}</table>
+    {% else %}<p class="muted">48 小时内没有到点提醒。</p>{% endif %}
   </div>
 
   <div class="card" id="events">
@@ -39,11 +37,9 @@
       {% for e in events %}
       <tr>
         <td class="muted" style="white-space:nowrap">{{ e.at[5:16].replace('T', ' ') }}</td>
-        <td><span class="tag">{{ {'voice':'语音','web':'网页','web-text':'文字','app-text':'小程序','app':'小程序','alarm':'提醒','research':'联网','claude':'Claude','ota':'更新','receipt':'小票'}.get(e.source, e.source) }}</span></td>
+        <td><span class="tag">{{ {'voice':'语音','web':'网页','web-text':'文字','alarm':'提醒','claude':'Claude','ota':'更新'}.get(e.source, e.source) }}</span></td>
         <td>{% if e.transcript %}<span class="muted">“{{ e.transcript }}”</span><br>{% endif %}{{ e.reply or '' }}
           {% if e.detail and e.detail.changes %}<br><span class="muted">{{ e.detail.changes|join('；') }}</span>{% endif %}
-          {% if e.detail and e.detail.sources %}<br><span class="muted" style="font-size:13px">来源：{% for s in e.detail.sources %}<a href="{{ s.url }}" target="_blank" rel="noopener noreferrer">{{ (s.title or s.url)|truncate(28, True, '…') }}</a>{{ '　' if not loop.last }}{% endfor %}</span>{% endif %}
-          {% if e.detail and e.detail.offline %}<br><span class="muted" style="font-size:12px">电脑离线时设备直连 DeepSeek 说的{% if e.detail.spoken_at %}（{{ e.detail.spoken_at|localtime }}）{% endif %}，电脑开了以后补上{% if e.detail.skipped %}；没执行：{{ e.detail.skipped|join('；') }}{% endif %}</span>{% endif %}
           {% if e.detail and e.detail.timings_ms %}<br><span class="muted" style="font-size:12px">{% for k, v in e.detail.timings_ms.items() %}{{ k }} {{ v }}ms　{% endfor %}{{ e.detail.model or '' }}</span>{% endif %}</td>
       </tr>
       {% endfor %}
@@ -54,20 +50,21 @@
 <div>
   <div class="card preview">
     <h2>设备画面预览</h2>
-    <img id="pv" src="/preview/screen/0.png?device={{ device_id }}" alt="设备画面">
+    <img id="pv" src="/preview/screen/0.png?device={{ device_id|urlencode }}" alt="设备画面">
+    {# 数据放在 data-src 里，不拼进 onclick 的脚本（拼进去的话 ' 能跳出字符串） #}
     <div class="chips" style="margin-top:8px">
-      {% for s in screen_list %}<button class="ghost" type="button" onclick="document.getElementById('pv').src='/preview/screen/{{ loop.index0 }}.png?device={{ device_id }}&_='+Date.now()">{{ PAGE_NAMES[s.page] }}{% if s.sub %} {{ s.sub + 1 }}{% endif %}</button>{% endfor %}
-      <button class="ghost" type="button" onclick="document.getElementById('pv').src='/preview/voice.png?device={{ device_id }}&_='+Date.now()">语音结果</button>
+      {% for s in screen_list %}<button class="ghost" type="button" data-src="/preview/screen/{{ loop.index0 }}.png?device={{ device_id|urlencode }}" onclick="document.getElementById('pv').src=this.dataset.src+'&_='+Date.now()">{{ PAGE_NAMES[s.page] }}{% if s.sub %} {{ s.sub + 1 }}{% endif %}</button>{% endfor %}
+      <button class="ghost" type="button" data-src="/preview/voice.png?device={{ device_id|urlencode }}" onclick="document.getElementById('pv').src=this.dataset.src+'&_='+Date.now()">语音结果</button>
       <button class="ghost" type="button" onclick="document.getElementById('pv').src='/preview/alarm.png?_='+Date.now()">提醒</button>
     </div>
     <p class="muted" style="font-size:13px">墨水屏上显示的就是这些图（400×300 黑白），设备用 ▲▼ 按这个顺序翻页。首页的时钟由设备每分钟自己走。</p>
   </div>
-  {% if wx %}
-  <div class="card" id="weather">
-    <h2>天气 · {{ wx.place }}</h2>
-    <p style="margin:0">{{ '%.0f'|format(wx.temp) }}°C {{ wx.desc }}{% for d in wx.days[:3] %}　{{ d.desc }} {{ '%.0f'|format(d.tmin) }}~{{ '%.0f'|format(d.tmax) }}°{% endfor %}</p>
+  <div class="card" id="claude">
+    <h2>Claude Code</h2>
+    {% if claude_sessions %}
+    <table>{% for c in claude_sessions %}<tr><td>{{ c.project }}</td><td>{% if c.state == 'waiting' %}<span class="tag d-urgent">等你确认</span>{% elif c.state == 'working' %}<span class="tag d-soon">在干活</span>{% elif c.state == 'done' %}<span class="tag">做完了</span>{% else %}<span class="tag">空闲</span>{% endif %}</td></tr>{% endfor %}</table>
+    {% else %}<p class="muted" style="margin:0">这次开机以来还没有 Claude Code 会话。</p>{% endif %}
   </div>
-  {% endif %}
   <div class="card">
     <h2>设备</h2>
     {% if not devices %}<p class="muted">设备还没连上来过。</p>{% endif %}
@@ -76,6 +73,9 @@
       电量 {{ dv.battery if dv.battery is not none else '?' }}%{% if dv.charging %} · 充电中{% endif %}
       {% if dv.rssi is not none %} · Wi-Fi {{ dv.rssi }} dBm{% endif %}
       {% if dv.firmware %} · 固件 {{ dv.firmware }}{% endif %} · {{ dv.ip or '' }}</p>
+      {% if not mobile_firmware(dv.firmware) %}
+      <p class="muted">未识别为移动固件，已停用无线更新。旧工作固件可能仍会响铃，静音需要设备使用移动固件。</p>
+      {% endif %}
     {% endfor %}
   </div>
 </div>

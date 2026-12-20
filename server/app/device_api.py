@@ -1,8 +1,10 @@
 """设备接口（墨水屏固件调用）。所有请求都要带 X-Device-Token。
 
-固件是“瘦终端”：画面全部由这里渲染；设备只负责显示、按键、录音放音、本地走时和按时响铃。
+固件是“瘦终端”：画面全部由这里渲染；设备只负责显示、按键、录音、本地走时和按时提醒。
+这个版本在办公室用，设备完全不出声：语音只做输入，不给设备任何音频；提醒到点和 Claude Code 提醒都只亮屏
+（固件 FRIDGE_SPEAKER = 0，提醒时闪指示灯）。
 
-  GET  /api/device/config                   开机拿配置（时区、时钟、NFC 网址、睡眠间隔、状态条位置）
+  GET  /api/device/config                   开机拿配置（时区、时钟、睡眠间隔、状态条位置、固件更新）
   GET  /api/device/frame?screen=N&have=H    第 N 屏（15000 字节 1bpp）；have 与当前画面相同时 304
   GET  /api/device/frame?view=voice         语音结果页
   GET  /api/device/frame?view=alarm&alarm=ID  提醒响铃页
@@ -10,21 +12,11 @@
   GET  /api/device/patch/{kind}             状态条位图（listening / thinking）
   GET  /api/device/alarms                   接下来 48 小时要响的提醒
   POST /api/device/alarm/ack                {"id":..., "action": "done|snooze|dismiss"}
-  GET  /api/device/alarm/{id}/audio         提醒的朗读音频（裸 PCM s16le，16 kHz）
-  POST /api/device/voice                    请求体为 16 位 PCM WAV；返回 JSON（回复、音频地址、之后显示第几屏）。
-                                            AI 出结果就返回，回复语音在后台合成
-  GET  /api/device/audio/{id}               回复语音，裸 PCM s16le，采样率同上传时的 X-Audio-Rate；
-                                            还在合成时等它合成完（最多 25 秒），所以设备应先刷屏再来取
-  GET  /api/device/task/{id}                联网查询（Sonnet）的进度：{"status": running|done|error, "audio", "screen"}；
-                                            done/error 时语音结果页（view=voice）换成查询结果，并记为已送达
-  GET  /api/device/task/{id}/audio          查询结果的朗读（16 kHz，后台提前合成，没好就等）
+  POST /api/device/voice                    请求体为 16 位 PCM WAV；返回 JSON（识别出的话、回复、之后显示第几屏）
+  GET  /api/device/task/{id}                Claude Code 提醒（/config 的 "result" 给出 id）：设备显示 Claude 页，不出声
   GET  /api/device/firmware/{version}       无线更新用的固件 .bin（/config 的 "ota" 里给出地址、大小、SHA-256；见 ota.py）
-  GET  /api/device/offline/kit              离线包（电脑不在线时设备直连 DeepSeek 要用的 key、提示词、数据快照；见 offline.py）
-  GET  /api/device/offline/font             设备自己画中文用的字库（GB2312，16 / 20 px）
-  POST /api/device/offline/sync             {"items": [{"id","t","text","result"}]} 补交离线时说的话，返回 {"applied": [id…]}
-
-/voice 的返回里有 "task" 时表示问题交给了联网查询：设备先显示“我查一下”，再每隔 poll_ms 问一次 /task/{id}，
-最多等 wait_s 秒；等不到就算了，结果会在下次 /config 的 "result" 里补送。
+  GET  /api/device/offline/font             设备自己画中文用的字库（GB2312，16 / 20 px；见 fontpack.py）
+  GET  /api/device/anim?screen=N            Claude 页的小动画
 
 每个请求都带状态头：X-Device-Id、X-Battery、X-Charging、X-Fw（固件版本 = 编译时间戳）、X-Rssi、
 X-Ssid（连着的 Wi-Fi，UTF-8 百分号编码）；
@@ -35,16 +27,15 @@ from __future__ import annotations
 
 import hmac
 import logging
+import re
 import time
 from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from . import (alarms, audio, claude_screen, claude_watch, clock, db, deepseek, netinfo, nfc, offline, ota, pages,
-               render, research, screens, voice)
+from . import alarms, claude_screen, claude_watch, clock, db, fontpack, ota, pages, render, screens, security, voice
 
 log = logging.getLogger("fridge.device")
 router = APIRouter(prefix="/api/device")
@@ -61,7 +52,6 @@ def poll_seconds() -> int:
 def sleep_seconds() -> int:
     s = db.get_int_setting("sleep_seconds", 1800)
     return min(s, SLEEP_SECONDS_ACTIVE) if claude_watch.active() else s
-DEVICE_AUDIO_RATE = 16_000
 
 
 def _int(v: str | None) -> int | None:
@@ -69,6 +59,10 @@ def _int(v: str | None) -> int | None:
         return int(v) if v not in (None, "") else None
     except ValueError:
         return None
+
+
+_DEVICE_ID = re.compile(r"[A-Za-z0-9_-]{1,32}")
+VOICE_MAX_BYTES = 8 * 1024 * 1024  # 30 秒 16 kHz 录音约 1 MB
 
 
 def device_context(
@@ -82,12 +76,14 @@ def device_context(
     x_ssid: str | None = Header(default=None),
 ) -> str:
     token = db.get_setting("device_token")
-    if not x_device_token or not hmac.compare_digest(x_device_token, token):
+    if not x_device_token or not hmac.compare_digest(x_device_token.encode(), token.encode()):
         raise HTTPException(status_code=401, detail="bad device token")
-    device_id = (x_device_id or "note4").strip()[:32]
+    device_id = (x_device_id or "note4").strip()
+    if not _DEVICE_ID.fullmatch(device_id):  # 设备 id 会出现在网页里：只收字母数字和 - _
+        raise HTTPException(status_code=400, detail="bad device id")
     ssid = unquote(x_ssid)[:32] if x_ssid else None  # 设备按 UTF-8 百分号编码发
     db.touch_device(device_id, request.client.host if request.client else None,
-                    _int(x_battery), _int(x_charging), (x_fw or None), _int(x_rssi), ssid or None)
+                    _int(x_battery), _int(x_charging), (x_fw or "")[:32] or None, _int(x_rssi), ssid or None)
     return device_id
 
 
@@ -127,14 +123,11 @@ def render_frame(device_id: str, screen: int, view: str | None, alarm_id: str | 
 
 @router.get("/config")
 def config(request: Request, device_id: str = Depends(device_context)) -> JSONResponse:
-    port = request.url.port or 8780
-    token = db.get_setting("device_token")
     x, y, w, h = render.PATCH_RECT
     glyphs = render.glyph_pack()
     fw = (db.get_device(device_id) or {}).get("firmware")
     ota.note_report(device_id, fw)
     return JSONResponse({
-        "nfc_url": f"{netinfo.base_url(port)}/nfc?t={token}",  # 碰一下打开设备正在显示的那一页（app/nfc.py）
         "sleep_seconds": sleep_seconds(),
         "poll_seconds": poll_seconds(),
         "patch_rect": [x, y, w, h],
@@ -147,52 +140,30 @@ def config(request: Request, device_id: str = Depends(device_context)) -> JSONRe
         "alarm_repeat_window_s": alarms.repeat_window_s(),
         "glyph_hash": render.frame_hash(glyphs),
         "server_time": int(time.time()),
-        # 设备睡着时查好的联网结果 / Claude Code 提醒：去 /task/{id} 取（提醒优先）
-        "result": _pending_result(device_id),
+        # 设备睡着时来的 Claude Code 提醒：去 /task/{id} 取
+        "result": _pending_result(),
         # 控制台推送了比设备上新的固件：{"version", "size", "sha256", "url"}，设备下载后装进另一个程序槽
-        "ota": ota.offer_for(fw),
-        # 电脑不在线时设备自己干活（offline.py）：离线包版本（null = 没开离线模式，设备删掉存着的）和中文字库版本
-        "offline": _offline_version(),
-        "font": offline.font_hash(),
+        "ota": ota.offer_for(fw) if ota.mobile_firmware(fw) else None,
+        # 离线包恒为 null：这个版本不让设备直连 DeepSeek（设备收到 null 会删掉以前存的离线包和 key）。
+        # 中文字库还给：电脑不在线时设备翻看缓存的页面、自己画提醒页要用
+        "offline": None,
+        "font": fontpack.font_hash(),
     }, headers=_time_headers())
-
-
-def _offline_version() -> dict[str, str] | None:
-    v = offline.kit_version()
-    return {"v": v} if v else None
-
-
-@router.get("/offline/kit")
-def offline_kit(device_id: str = Depends(device_context)) -> JSONResponse:
-    """离线包：DeepSeek key、提示词、数据快照、页面列表（见 offline.py）。没开离线模式时 404。"""
-    body = offline.kit()
-    if body is None:
-        raise HTTPException(status_code=404, detail="offline mode is off")
-    db.log_event("device", None, f"离线包已送到设备（{body['v']}）", {"device": device_id})
-    return JSONResponse(body, headers=_time_headers())
 
 
 @router.get("/offline/font")
 def offline_font(device_id: str = Depends(device_context)) -> Response:
-    data = offline.font_pack()
+    data = fontpack.font_pack(wait=True)
+    if data is None:
+        raise HTTPException(status_code=404)
     return Response(content=data, media_type="application/octet-stream",
                     headers={"X-Font-Hash": render.frame_hash(data), **_time_headers()})
 
 
-class OfflineSync(BaseModel):
-    items: list[offline.OfflineItem] = Field(default_factory=list, max_length=200)
-
-
-@router.post("/offline/sync")
-def offline_sync(body: OfflineSync, device_id: str = Depends(device_context)) -> JSONResponse:
-    """设备离线时说的话：按先后补执行。返回执行过的条目 id（设备删掉这些），以及最新的离线包版本。"""
-    done = offline.replay(device_id, body.items)
-    return JSONResponse({"applied": done, "offline": _offline_version()}, headers=_time_headers())
-
-
 @router.get("/firmware/{version}")
 def firmware(version: str, device_id: str = Depends(device_context)) -> FileResponse:
-    path = ota.file_for(version)
+    fw = (db.get_device(device_id) or {}).get("firmware")
+    path = ota.file_for(version) if ota.mobile_firmware(fw) and ota.newer(version, fw) else None
     if path is None:
         raise HTTPException(status_code=404, detail="no such firmware")
     ota.note_download(device_id, version)
@@ -211,8 +182,6 @@ def frame(
     data, extra = render_frame(device_id, screen, view, alarm, ring)
     if view == "alarm" and alarm:
         alarms.note_rang(alarm, ring)  # 响铃时设备来取提醒画面：在“最近记录”里留一条
-    shown = voice.last_view(device_id) if view == "voice" else None
-    nfc.note_view(device_id, view, extra.get("X-Page"), alarm, shown.link if shown else "")
     h = render.frame_hash(data)
     headers = {
         "X-Frame-Hash": h,
@@ -246,7 +215,7 @@ def patch(kind: str, device_id: str = Depends(device_context)) -> Response:
 
 @router.get("/alarms")
 def list_alarms(device_id: str = Depends(device_context)) -> JSONResponse:
-    # title：电脑不在线时设备自己画提醒页、自己合成朗读用
+    # title：电脑不在线时设备自己画提醒页用
     items = [{"id": a.id, "at": int(a.at), "kind": a.kind, "title": a.title} for a in alarms.upcoming()]
     return JSONResponse({"now": int(time.time()), "alarms": items}, headers=_time_headers())
 
@@ -261,124 +230,46 @@ async def ack_alarm(request: Request, device_id: str = Depends(device_context)) 
     return JSONResponse({"ok": True, "text": text}, headers=_time_headers())
 
 
-_alarm_audio: dict[str, bytes] = {}
-
-
-@router.get("/alarm/{alarm_id}/audio")
-async def alarm_audio(alarm_id: str, device_id: str = Depends(device_context)) -> Response:
-    if alarm_id not in _alarm_audio:
-        a = alarms.find(alarm_id)
-        if a is None:
-            raise HTTPException(status_code=404)
-        text = a.title if a.kind == "timer" else f"提醒：{a.title}"
-        try:
-            pcm24 = await run_in_threadpool(deepseek.synthesize, text)
-        except deepseek.SpeechError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
-        if len(_alarm_audio) > 20:
-            _alarm_audio.clear()
-        _alarm_audio[alarm_id] = audio.device_pcm(pcm24, deepseek.TTS_RATE, DEVICE_AUDIO_RATE)
-    return Response(content=_alarm_audio[alarm_id], media_type="application/octet-stream")
-
-
 @router.post("/voice")
 async def post_voice(
     request: Request,
-    x_audio_rate: str | None = Header(default=None),
     beep: int | None = Query(None, description="设备：开机到开始录音的毫秒数（醒来后第一句才有）"),
     wait: int | None = Query(None, description="设备：松开圆键到开始上传的毫秒数"),
     device_id: str = Depends(device_context),
 ) -> JSONResponse:
-    body = await request.body()
-    if len(body) > 8 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="audio too large")
-    rate = _int(x_audio_rate) or DEVICE_AUDIO_RATE
-    if rate not in (8000, 16000, 22050, 24000, 32000, 44100, 48000):
-        rate = DEVICE_AUDIO_RATE
+    body = await security.read_capped(request, VOICE_MAX_BYTES)  # 先看大小再读，不把超大的请求整个读进内存
     # 网络请求是阻塞的，放到线程池里跑，别卡住事件循环
     device_ms = {k: v for k, v in (("dev_beep", beep), ("dev_wait", wait)) if v is not None and 0 <= v < 600_000}
-    outcome = await run_in_threadpool(voice.handle_voice, body, device_id, rate, True, True, device_ms)
+    outcome = await run_in_threadpool(voice.handle_voice, body, device_id, device_ms)
     return JSONResponse({
         "transcript": outcome.transcript,
         "reply": outcome.reply,
         "changes": outcome.changes,
         "error": outcome.error,
-        # 语音在后台合成，bytes 为 0；设备取音频时后端会等合成完
-        "audio": ({"url": f"/api/device/audio/{outcome.audio_id}", "bytes": outcome.audio_bytes, "rate": rate}
-                  if outcome.audio_id else None),
-        # 看完结果按任意键回到哪一屏（例如问天气就回到天气页）
+        "audio": None,  # 不朗读
+        # 看完结果按任意键回到哪一屏（例如记了备忘就回到备忘录）
         "screen": pages.first_screen_of(outcome.show),
         "timings_ms": outcome.timings_ms,
-        "task": ({"id": outcome.research_id, "poll_ms": TASK_POLL_MS, "wait_s": TASK_WAIT_S}
-                 if outcome.research_id else None),
     }, headers=_time_headers())
 
 
-@router.get("/audio/{audio_id}")
-def get_audio(audio_id: str, device_id: str = Depends(device_context)) -> Response:
-    data = voice.audio_cache.get(audio_id, wait_s=voice.AUDIO_WAIT_S)  # 还在合成就等着（线程池里阻塞没关系）
-    if data is None:
-        raise HTTPException(status_code=404)
-    return Response(content=data, media_type="application/octet-stream")
+# ---------------------------------------------------------------- Claude Code 提醒
 
-
-# ---------------------------------------------------------------- 联网查询
-
-TASK_POLL_MS = 2000
-TASK_WAIT_S = 90
-
-
-def _pending_result(device_id: str) -> str | None:
+def _pending_result() -> str | None:
     notice = claude_watch.pending_notice()
-    if notice:
-        return notice["id"]
-    pending = research.undelivered_for(device_id)
-    return pending.id if pending else None
+    return notice["id"] if notice else None
 
 
 @router.get("/task/{task_id}")
 def task_status(task_id: str, device_id: str = Depends(device_context)) -> JSONResponse:
-    if task_id.startswith("cc-"):  # Claude Code 提醒：结果页就是 Claude 页
-        notice = claude_watch.get_notice(task_id)
-        if notice is None:
-            raise HTTPException(status_code=404)
-        voice.remember_view(device_id, render.VoiceView(reply=notice["text"], kind="claude"))
-        claude_watch.mark_delivered(task_id)
-        return JSONResponse({"status": "done", "answer": notice["text"], "screen": _claude_screen(),
-                             "audio": {"url": f"/api/device/task/{task_id}/audio", "rate": research.DEVICE_AUDIO_RATE}},
-                            headers=_time_headers())
-    t = research.get(task_id)
-    if t is None:
+    notice = claude_watch.get_notice(task_id) if task_id.startswith("cc-") else None
+    if notice is None:
         raise HTTPException(status_code=404)
-    if t.status == "running":
-        return JSONResponse({"status": "running"}, headers=_time_headers())
-    voice.remember_view(device_id, render.VoiceView(transcript=t.question, reply=t.answer or "",
-                                                    error=t.status == "error", kind="research",
-                                                    link=t.sources[0]["url"] if t.sources else ""))
-    research.mark_delivered(task_id)
-    has_audio = bool(t.answer) and deepseek.has_key()
-    return JSONResponse({
-        "status": t.status,
-        "answer": t.answer,
-        "audio": {"url": f"/api/device/task/{task_id}/audio", "rate": research.DEVICE_AUDIO_RATE} if has_audio else None,
-        "screen": 0,
-    }, headers=_time_headers())
-
-
-@router.get("/task/{task_id}/audio")
-def task_audio(task_id: str, device_id: str = Depends(device_context)) -> Response:
-    data = research.audio_for(task_id)
-    if data is None and task_id.startswith("cc-"):
-        data = audio.chime(research.DEVICE_AUDIO_RATE)  # 后端重启过、朗读没了：至少响一声
-    if data is None:
-        t = research.get(task_id)
-        if t is None or not t.answer or not deepseek.has_key():
-            raise HTTPException(status_code=404)
-        try:  # 后端重启过、缓存没了：现场合成
-            data = audio.device_pcm(deepseek.synthesize(t.answer), deepseek.TTS_RATE, research.DEVICE_AUDIO_RATE)
-        except deepseek.SpeechError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
-    return Response(content=data, media_type="application/octet-stream")
+    voice.remember_view(device_id, render.VoiceView(reply=notice["text"], kind="claude"))
+    claude_watch.mark_delivered(task_id)
+    return JSONResponse({"status": "done", "answer": notice["text"], "screen": _claude_screen(),
+                         "audio": None},  # 办公室用：只亮屏显示 Claude 页，不出声
+                        headers=_time_headers())
 
 
 def _claude_screen() -> int:

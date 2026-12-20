@@ -1,8 +1,8 @@
 """Claude Code 会话监视：这台电脑上的 Claude Code 通过 HTTP 钩子把事件发到 /api/claude/hook，
-这里汇总成“谁在干活 / 谁在等你确认 / 都做完了”，墨水屏的 Claude 页显示，需要时给设备发提醒（响一声并朗读）。
+这里汇总成“谁在干活 / 谁在等你确认 / 都做完了”，墨水屏的 Claude 页显示，需要时给设备发提醒（亮屏显示 Claude 页，不出声）。
 
 钩子在 ~/.claude/settings.json：SessionStart、UserPromptSubmit、PostToolUse、Notification、Stop、SessionEnd
-都是后台运行（async）的 curl，把钩子的输入 JSON POST 到 http://127.0.0.1:8780/api/claude/hook?event=…，
+都是后台运行（async）的 curl，把钩子的输入 JSON POST 到 http://127.0.0.1:8781/api/claude/hook?event=…，
 失败也返回 0——后端没开时 Claude Code 不报错、不变慢。后台运行意味着事件可能乱序到达，见 LATE_EVENT_S。
 只记会话 id、项目文件夹名、状态和时间，不存提示词和工具内容（只看一眼提示词是不是自动发的）。
 
@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import secrets
 import threading
 import time
@@ -73,8 +74,8 @@ def project_label(cwd: Any) -> str:
     p = PureWindowsPath(str(cwd))
     name = p.name or str(cwd)
     if name.lower() in GENERIC_DIRS and p.parent.name:
-        return f"{p.parent.name}/{name}"
-    return name
+        name = f"{p.parent.name}/{name}"
+    return name[:60]  # 钩子发来的路径不限长：截短，屏幕上也放不下
 
 
 def _row(r: Any) -> Session:
@@ -103,6 +104,34 @@ def sessions(include_hidden: bool = False) -> list[Session]:
 
 def active() -> bool:
     return any(s.active for s in sessions())
+
+
+def boot_time() -> float | None:
+    """这次开机的时刻（Unix 时间，含睡眠的时间）。拿不到时 None。"""
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            tick = ctypes.windll.kernel32.GetTickCount64
+            tick.restype = ctypes.c_ulonglong
+            return time.time() - tick() / 1000.0
+        with open("/proc/uptime", encoding="ascii") as f:
+            return time.time() - float(f.read().split()[0])
+    except (OSError, ValueError, AttributeError, IndexError):
+        return None
+
+
+def forget_before_boot(boot: float | None = None) -> int:
+    """后端启动时调用。电脑重启过（双系统笔记本上多半是换了系统）：上次开机时的会话都已经不在了，
+    从表里删掉，免得 Ubuntu 里还显示 Windows 那边“在干活”的会话。返回删了几个。"""
+    boot = boot_time() if boot is None else boot
+    if boot is None:
+        return 0
+    with _lock, db.connect() as conn:
+        n = conn.execute("DELETE FROM claude_sessions WHERE updated_at < ?", (boot,)).rowcount
+    if n:
+        log.info("forgot %d Claude Code sessions from before this boot", n)
+    return n
 
 
 # ---------------------------------------------------------------- 钩子事件
@@ -199,9 +228,7 @@ def _notice(text: str) -> None:
         conn.execute("INSERT INTO notices(id, kind, text, created_at, created_ts) VALUES(?, 'claude', ?, ?, ?)",
                      (nid, text, db.now_iso(), time.time()))
     db.log_event("claude", None, text, {"notice": nid})
-    log.info("claude notice %s: %s", nid, text)
-    from . import research  # 朗读和联网查询共用一套“提前合成、设备来取”
-    threading.Thread(target=research.prepare_audio, args=(nid, text, True), daemon=True).start()
+    log.info("claude notice %s: %s", nid, text)  # 设备取走后亮屏显示 Claude 页（不出声）
 
 
 def pending_notice() -> dict[str, Any] | None:

@@ -3,3 +3,14 @@ __pycache__/
 .venv/
 .pytest_cache/
 server/data/
+dist/
+firmware/build/
+firmware/build-*/
+firmware/sdkconfig
+firmware/sdkconfig.old
+firmware/managed_components/
+firmware/main/fridge_config_local.h
+firmware/version.txt
+logs/
+# 固件签名私钥（无线更新只认用它签过名的固件）：绝不能进仓库、进安装包
+*.pem

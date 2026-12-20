@@ -22,7 +22,7 @@
     <div class="row" style="margin-top:6px"><label style="flex:1 1 100%">内容<textarea name="body" rows="2">{{ m.body }}</textarea></label></div>
     <p class="actions" style="margin:6px 0 0">
       <button type="submit" class="ghost">保存</button>
-      <button type="submit" class="danger" formaction="/memos/{{ m.id }}/delete" onclick="return confirm('删除“{{ m.title }}”？')">删除</button>
+      <button type="submit" class="danger" formaction="/memos/{{ m.id }}/delete" data-confirm="删除“{{ m.title }}”？" onclick="return confirm(this.dataset.confirm)">删除</button>
     </p>
   </form>
   {% endfor %}

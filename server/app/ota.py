@@ -162,6 +162,15 @@ def current() -> dict[str, Any] | None:
     }
 
 
+# 这两个早期移动固件早于签名版。工作版曾共用 project 名，不能只比较版本大小。
+MOBILE_FIRMWARE = {"20261214.165106", "20261214.232413", "20261215.004724"}
+
+
+def mobile_firmware(version: str | None) -> bool:
+    """只允许已发布的移动固件接收自动更新。每次发布新固件时登记版本。"""
+    return version in MOBILE_FIRMWARE
+
+
 def offer_for(device_fw: str | None) -> dict[str, Any] | None:
     """放进 /config 的 "ota"：只有推送的版本比设备上的新才给。"""
     cur = current()

@@ -1,7 +1,7 @@
 """局域网地址探测和 mDNS 广播。
 
-设备默认通过 mDNS 找 note4-fridge.local（这台电脑 IP 变了也能找到）；工作版是 note4-<电脑名>.local
-（配对时写进设备，同一个局域网里有好几台也不会撞名）。找不到时退回固件里配置 / 配对时记下的 IP。
+设备通过 mDNS 找后端（电脑 IP 变了也能找到）：移动工作助手是 note4m-xxxxxx.local（随机起的、存在共用的数据库里，
+Windows 和 Ubuntu 一样；配对时写进设备）。找不到时退回配对时记下的 IP。
 只广播私有网段地址，Tailscale（100.64/10）等不广播。
 """
 
@@ -10,14 +10,14 @@ from __future__ import annotations
 import ipaddress
 import logging
 import re
+import secrets
 import socket
 import threading
 
-from . import db
+from . import db, product
 
 log = logging.getLogger("fridge.net")
 
-MDNS_HOST = "note4-fridge"  # 家里版的名字（老固件编译时写死了这个）
 SERVICE_TYPE = "_note4fridge._tcp.local."
 
 _zc = None
@@ -58,7 +58,7 @@ def lan_ips() -> list[str]:
 
 
 def public_host() -> str:
-    configured = db.get_setting("public_host").strip()
+    configured = db.get_os_setting("public_host").strip()  # 两个系统各填各的
     return configured or primary_lan_ip() or "127.0.0.1"
 
 
@@ -67,14 +67,16 @@ def base_url(port: int) -> str:
 
 
 def mdns_host() -> str:
-    """设备按 <这个名字>.local 找后端。设置里可以改；工作版默认 note4-<电脑名>。"""
+    """设备按 <这个名字>.local 找后端。设置里可以改。
+
+    移动工作助手：第一次用时随机起一个 note4m-xxxxxx 存进数据库。数据库是 Windows 和 Ubuntu 共用的，
+    所以两个系统广播同一个名字（电脑名两边常常不一样），设备配对一次，开哪个系统都找得到。"""
     custom = re.sub(r"[^a-z0-9-]", "", db.get_setting("mdns_name").strip().lower())
     if custom:
         return custom[:63]
-    if db.profile() == "work":
-        slug = re.sub(r"[^a-z0-9]+", "-", socket.gethostname().lower()).strip("-")[:40]
-        return f"note4-{slug or 'work'}"
-    return MDNS_HOST
+    name = f"{product.MDNS_PREFIX}-{secrets.token_hex(3)}"  # 不会是家用版的 note4-fridge
+    db.set_setting("mdns_name", name)
+    return name
 
 
 MDNS_RETRIES = 3

@@ -8,10 +8,10 @@
     <label style="flex:0 1 150px">日期<input type="date" name="due_date"></label>
     <label style="flex:0 1 110px">时间<input type="time" name="due_time"></label>
     <label style="flex:0 1 110px">重复<select name="repeat">{% for k, v in REPEATS.items() %}<option value="{{ k }}">{{ v or '不重复' }}</option>{% endfor %}</select></label>
-    <label style="flex:0 0 auto"><input type="checkbox" name="remind" value="1" checked> 到点响铃</label>
+    <label style="flex:0 0 auto"><input type="checkbox" name="remind" value="1" checked> 到点提醒</label>
     <button type="submit">添加</button>
   </form>
-  <p class="muted" style="font-size:13px;margin-bottom:0">有时间且勾选“到点响铃”的会在设备上响铃；只有日期的显示在当天的安排里。</p>
+  <p class="muted" style="font-size:13px;margin-bottom:0">有时间且勾选“到点提醒”的到点会在设备上亮屏提醒（设备不出声，指示灯闪）；只有日期的显示在当天的安排里。</p>
 </div>
 
 <div class="card">
@@ -23,12 +23,12 @@
     <label style="flex:0 1 150px">日期<input type="date" name="due_date" value="{{ t.due_date or '' }}"></label>
     <label style="flex:0 1 110px">时间<input type="time" name="due_time" value="{{ t.due_time or '' }}"></label>
     <label style="flex:0 1 110px">重复<select name="repeat">{% for k, v in REPEATS.items() %}<option value="{{ k }}" {% if k == t.repeat %}selected{% endif %}>{{ v or '不重复' }}</option>{% endfor %}</select></label>
-    <label style="flex:0 0 auto"><input type="checkbox" name="remind" value="1" {% if t.remind %}checked{% endif %}> 响铃</label>
+    <label style="flex:0 0 auto"><input type="checkbox" name="remind" value="1" {% if t.remind %}checked{% endif %}> 到点提醒</label>
     <span class="muted" style="flex:0 0 auto">{{ t.due_text() }}</span>
     <span class="actions" style="flex:0 0 auto">
       <button type="submit" class="ghost">保存</button>
       <button type="submit" class="ghost" formaction="/todos/{{ t.id }}/complete">完成</button>
-      <button type="submit" class="danger" formaction="/todos/{{ t.id }}/delete" onclick="return confirm('删除“{{ t.title }}”？')">删除</button>
+      <button type="submit" class="danger" formaction="/todos/{{ t.id }}/delete" data-confirm="删除“{{ t.title }}”？" onclick="return confirm(this.dataset.confirm)">删除</button>
     </span>
   </form>
   {% endfor %}

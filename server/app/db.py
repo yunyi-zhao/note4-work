@@ -1,4 +1,4 @@
-"""SQLite 存储：库存、事件日志、设备状态和设置（含 API key）。
+"""SQLite 存储：待办、备忘、事件日志、设备状态、Claude Code 会话和设置（含 API key）。
 
 数据库默认在 server/data/fridge.db，可用环境变量 FRIDGE_DB 改到别处。
 每次调用开一个短连接；SQLite 在这个规模下足够快，也避免跨线程共享连接。
@@ -23,20 +23,6 @@ _init_lock = threading.Lock()
 _initialized: set[str] = set()
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS items (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL,
-    quantity REAL,
-    unit TEXT,
-    location TEXT NOT NULL DEFAULT '冷藏',
-    added_on TEXT NOT NULL,
-    expires_on TEXT,
-    expiry_estimated INTEGER NOT NULL DEFAULT 0,
-    note TEXT,
-    status TEXT NOT NULL DEFAULT 'active',
-    updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_items_status ON items(status);
 
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -90,15 +76,6 @@ CREATE TABLE IF NOT EXISTS memos (
     updated_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS timers (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind TEXT NOT NULL,                 -- countdown / pomodoro
-    label TEXT,
-    phases TEXT NOT NULL,               -- JSON [{"label":..., "end": epoch 秒, "alarm": 文案}]
-    cancelled INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS alarm_acks (
     alarm_id TEXT PRIMARY KEY,
     action TEXT NOT NULL,
@@ -131,7 +108,7 @@ CREATE TABLE IF NOT EXISTS claude_sessions (   -- 这台电脑上的 Claude Code
     by_user INTEGER NOT NULL DEFAULT 0   -- 这一轮是你发消息开始的（会话自己醒过来干的做完了不报）
 );
 
-CREATE TABLE IF NOT EXISTS notices (   -- 推给设备的提醒：设备取走后显示对应页面、响一声并朗读
+CREATE TABLE IF NOT EXISTS notices (   -- 推给设备的 Claude Code 提醒：设备取走后亮屏显示 Claude 页（不出声）
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
     text TEXT NOT NULL,
@@ -140,45 +117,6 @@ CREATE TABLE IF NOT EXISTS notices (   -- 推给设备的提醒：设备取走�
     delivered INTEGER NOT NULL DEFAULT 0
 );
 
-CREATE TABLE IF NOT EXISTS research (   -- 交给 Claude Sonnet 联网查的问题（见 research.py）
-    id TEXT PRIMARY KEY,
-    device TEXT,                        -- 结果送到哪台设备；网页文字指令为 NULL
-    question TEXT NOT NULL,             -- 用户原话
-    task TEXT NOT NULL,                 -- 快模型整理的查询任务
-    status TEXT NOT NULL,               -- running / done / error
-    answer TEXT,
-    detail TEXT,                        -- JSON：用时、token、搜索次数
-    created_at TEXT NOT NULL,
-    finished_at TEXT,
-    delivered INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE TABLE IF NOT EXISTS offline_items (   -- 设备离线时说的话，补交后执行过的（同一条只执行一次，见 offline.py）
-    id TEXT PRIMARY KEY,
-    device TEXT,
-    spoken_at REAL NOT NULL,
-    applied_at REAL NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS offline_alarms (  -- 设备给离线新加的提醒起的 id → 补交后真实的提醒 id
-    off_id TEXT PRIMARY KEY,
-    alarm_id TEXT NOT NULL,
-    at REAL NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS receipts (   -- 上传的超市小票（见 receipts.py）
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    created_at TEXT NOT NULL,
-    store TEXT,
-    purchased_on TEXT,                  -- 算保质期用的购买日（小票上没有就是上传那天）
-    photos INTEGER NOT NULL,
-    model TEXT,
-    result TEXT NOT NULL,               -- JSON：Claude 读出来的（放进去的、没放的和原因、拿不准的）
-    item_ids TEXT NOT NULL,             -- JSON：加进库存的物品 id，和 result.items 一一对应（撤销用）
-    detail TEXT,                        -- JSON：用时、token
-    undone_at TEXT,
-    web TEXT                            -- JSON：用 Chrome 核对超市网站的进度和结果（见 receipt_web.py）
-);
 """
 
 # 老数据库补列（CREATE TABLE IF NOT EXISTS 不会给已有的表加列）
@@ -186,7 +124,6 @@ MIGRATIONS = (
     "ALTER TABLE devices ADD COLUMN ssid TEXT",
     "ALTER TABLE todos ADD COLUMN last_done TEXT",  # 重复待办最近完成的是哪一次（日期），见 todos.complete
     "ALTER TABLE claude_sessions ADD COLUMN by_user INTEGER NOT NULL DEFAULT 0",  # 见 claude_watch.check
-    "ALTER TABLE receipts ADD COLUMN web TEXT",  # 2026-12-13 小票核对超市网站
 )
 
 
@@ -230,46 +167,26 @@ def connect() -> Iterator[sqlite3.Connection]:
 # ---------------------------------------------------------------- settings
 
 DEFAULT_SETTINGS: dict[str, str] = {
-    "anthropic_api_key": "",
     "deepseek_api_key": "",
-    "ai_provider": "claude",            # claude / deepseek
-    "claude_model": "claude-haiku-5-5",
-    "claude_effort": "low",
-    "deepseek_model": "deepseek-flash",
-    "research_enabled": "1",            # 需要联网的问题交给 Claude Sonnet 5.5（带联网搜索）
-    "research_effort": "low",           # Sonnet 的思考力度：low 最快
-    "claude_launch_enabled": "1",       # 语音“去 xx 项目里做 …”在这台电脑上开 Claude Code 会话（claude_launch.py）
-    "claude_projects_dir": "",          # 能开会话的项目文件夹；留空 = 这个仓库所在的文件夹（My Projects）
-    "tts_voice": "stella",
-    "receipt_web_check": "1",           # 小票读完后用这台电脑的 Chrome 去超市网站核对存放和保质期（receipt_web.py）
-    "offline_enabled": "1",             # 电脑（后端）不在线时设备直连 DeepSeek 继续听说（offline.py）；要把 key 存进设备
-    "offline_deepseek_key": "",         # 设备离线时用的 DeepSeek key；留空 = 用上面那个（可以给设备单独开一个限额的）
-    "warn_days": "3",
     "sleep_seconds": "900",             # 设备用电池时多久联网同步一次（网页上新加的提醒最多晚这么久才到设备）
     "public_host": "",                  # 设备 / 手机访问用的地址，留空则自动用本机局域网 IP
-    "timezone": "",                     # 留空 = 跟随天气地点
+    "timezone": "",                     # 留空 = 跟随这台电脑的时区
     "time_format": "24",                # 24 / 12
-    "weather_name": "",
-    "weather_lat": "",
-    "weather_lon": "",
-    "weather_tz": "",
-    "pages": "home,claude,todos,fridge,memos,weather",
+    "pages": "home,claude,plan,todos,memos",
     "clock_minutes": "1",               # 首页时钟多久走一次（分钟）；0 = 不走时
     "snooze_minutes": "10",
     "alarm_repeat_minutes": "5",        # 提醒没人按键确认：每隔几分钟再响一次；0 = 只响一次
     "alarm_max_rings": "3",             # 没人确认的提醒一共最多响几次（含第一次），之后先不响了（待办留着）
-    "pomodoro_last_break": "0",         # 番茄钟最后一轮后是否也休息
-    "profile": "home",                  # home = 家里（冰箱那台）；work = 工作版（装在被监控的那台电脑上，见 README）
-    "mdns_name": "",                    # 设备按这个名字找后端（.local）；留空 = 家里 note4-fridge，工作版 note4-<电脑名>
+    "profile": "work",                  # 这个项目总是 work（db.profile() 固定返回 work）
+    "mdns_name": "",                    # 设备按这个名字找后端（.local）；留空 = 第一次用时随机起一个 note4m-xxxxxx
 }
 
 PROFILES = ("home", "work")
 # 工作版和家里版默认值不同的设置（数据库里没存过时用）
-WORK_DEFAULTS: dict[str, str] = {
-    "pages": "home,claude,plan,todos,memos",
-}
+WORK_DEFAULTS: dict[str, str] = {}
 
-SECRET_KEYS = {"anthropic_api_key", "deepseek_api_key", "offline_deepseek_key", "device_token"}
+# 旧数据库可能还保留早期版本的密钥，继续按敏感数据处理。
+SECRET_KEYS = {"anthropic_api_key", "deepseek_api_key", "device_token", "web_token"}
 
 
 def get_setting(key: str) -> str:
@@ -279,22 +196,24 @@ def get_setting(key: str) -> str:
         return row["value"]
     if key == "device_token":
         return ensure_device_token()
+    if key == "web_token":
+        return ensure_web_token()
     if key in WORK_DEFAULTS and profile() == "work":
         return WORK_DEFAULTS[key]
     return DEFAULT_SETTINGS.get(key, "")
 
 
 def profile() -> str:
-    """home（家里冰箱那台）或 work（工作版：工作计划、另一台电脑上的 Claude Code，没有冰箱）。"""
-    v = get_setting("profile")
-    return v if v in PROFILES else "home"
+    """这个项目只有工作版：总是 work（从墨水屏助手带过来的 home 已经不用了）。
+    以前按设置 / 环境变量来，直接起后端（不经过 run_server.py）时会回落成 home，mDNS 名就成了家用版的
+    note4-fridge，会和同一个局域网里的家用版后端撞名。"""
+    return "work"
 
 
 def apply_profile_env() -> None:
-    """安装脚本用环境变量 FRIDGE_PROFILE=work 启动工作版；第一次启动时记进数据库，以后不依赖环境变量。"""
-    env = os.environ.get("FRIDGE_PROFILE", "").strip().lower()
-    if env in PROFILES and get_setting("profile") != env:
-        set_setting("profile", env)
+    """老接口：profile 现在固定是 work，这里只把它记进数据库（看数据库时一目了然）。"""
+    if get_setting("profile") != "work":
+        set_setting("profile", "work")
 
 
 def set_setting(key: str, value: str) -> None:
@@ -306,18 +225,53 @@ def set_setting(key: str, value: str) -> None:
         )
 
 
-def ensure_device_token() -> str:
+# 双系统笔记本：两个系统共用一个数据库，但有的设置是路径 / 地址，Windows 和 Ubuntu 上不一样（对外地址），
+# 按系统分开存：<key>@nt / <key>@posix。还没分开存过的（老数据）用不带后缀的那个。
+OS_SPECIFIC_KEYS = {"public_host"}
+
+
+def os_key(key: str, osname: str | None = None) -> str:
+    return f"{key}@{osname or os.name}"
+
+
+def get_os_setting(key: str) -> str:
     with connect() as conn:
-        row = conn.execute("SELECT value FROM settings WHERE key = 'device_token'").fetchone()
+        row = conn.execute("SELECT value FROM settings WHERE key = ?", (os_key(key),)).fetchone()
+    return row["value"] if row is not None else get_setting(key)
+
+
+def set_os_setting(key: str, value: str) -> None:
+    set_setting(os_key(key), value)
+
+
+def _ensure_secret(key: str) -> str:
+    with connect() as conn:
+        row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
         if row is not None and row["value"]:
             return row["value"]
         token = secrets.token_urlsafe(18)
         conn.execute(
-            "INSERT INTO settings(key, value) VALUES('device_token', ?) "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (token,),
+            "INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, token),
         )
         return token
+
+
+def ensure_device_token() -> str:
+    """设备的令牌（配对时写进设备，设备每个请求都带）。"""
+    return _ensure_secret("device_token")
+
+
+def ensure_web_token() -> str:
+    """手机等局域网里的浏览器打开网页用的令牌（?t= 和 cookie）。和设备令牌分开：设备的令牌在局域网里明文传，
+    被人截到了也只能冒充设备，进不了网页（网页能看全部备忘、改设置）。"""
+    return _ensure_secret("web_token")
+
+
+def rotate_web_token() -> str:
+    """换一个手机访问令牌：以前的链接和手机上的登录全部作废。"""
+    set_setting("web_token", "")
+    return ensure_web_token()
 
 
 def get_int_setting(key: str, default: int) -> int:

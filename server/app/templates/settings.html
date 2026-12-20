@@ -3,107 +3,48 @@
 {% block content %}
 <form method="post" action="/settings/ai">
 <div class="card">
-  <h2>AI 和语音</h2>
+  <h2>AI 和语音输入</h2>
+  <p style="margin-top:0">模型固定为 <b>{{ ai_tasks[0].models[0].label }}</b>。可分别设置思考力度。</p>
   <table class="ai-tasks" style="margin-bottom:10px">
-    <tr><th>做什么</th><th>用哪个模型</th><th>思考力度</th><th></th></tr>
+    <tr><th>任务</th><th>思考力度</th><th>说明</th></tr>
     {% for t in ai_tasks %}
     <tr>
-      <td style="white-space:nowrap"><b>{{ t.label }}</b></td>
-      <td><select name="{{ t.key }}_model" data-task="{{ t.key }}">{% for m in t.models %}<option value="{{ m.value }}" {% if m.value == t.model %}selected{% endif %}>{{ m.label }}</option>{% endfor %}</select></td>
-      <td><select style="min-width:110px" name="{{ t.key }}_effort" data-efforts='{{ t.efforts|tojson }}'>{% for e in t.efforts[t.model] %}<option value="{{ e.value }}" {% if e.value == t.effort %}selected{% endif %}>{{ e.label }}</option>{% endfor %}</select></td>
+      <td><label for="{{ t.key }}_effort"><b>{{ t.label }}</b></label></td>
+      <td><select id="{{ t.key }}_effort" name="{{ t.key }}_effort">
+        {% for e in t.efforts[t.model] %}<option value="{{ e.value }}" {% if e.value == t.effort %}selected{% endif %}>{{ e.label }}</option>{% endfor %}
+      </select></td>
       <td class="muted" style="font-size:13px">{{ t.hint }}</td>
     </tr>
     {% endfor %}
-    <tr><td style="white-space:nowrap"><b>语音识别 / 朗读</b></td><td>DeepSeek（只有它有）</td><td>—</td><td class="muted" style="font-size:13px">一定要填 DeepSeek key；其他事全选 Claude 时，DeepSeek 就只管听和说。</td></tr>
+    <tr><td><b>语音识别</b></td><td>—</td><td class="muted" style="font-size:13px">识别后只在屏幕上显示回复。</td></tr>
   </table>
-  <script>
-  // 换模型时，思考力度只列这个模型支持的（原来选的还在就保留，否则 low）
-  document.querySelectorAll('table.ai-tasks select[data-task]').forEach(ms => {
-    const es = ms.closest('tr').querySelector('select[data-efforts]');
-    const map = JSON.parse(es.dataset.efforts);
-    ms.addEventListener('change', () => {
-      const keep = es.value, list = map[ms.value] || [];
-      es.innerHTML = '';
-      list.forEach(e => es.add(new Option(e.label, e.value)));
-      es.value = list.some(e => e.value === keep) ? keep : (list.some(e => e.value === 'low') ? 'low' : list[0].value);
-    });
-  });
-  </script>
   <div class="row">
-    <label>联网查询<select name="research_enabled"><option value="1" {% if research_enabled %}selected{% endif %}>开：要联网的问题交给它查</option><option value="" {% if not research_enabled %}selected{% endif %}>关</option></select></label>
-    <label>语音开 Claude Code<select name="claude_launch_enabled"><option value="1" {% if claude_launch_enabled %}selected{% endif %}>开：“去 xx 项目里做 …”</option><option value="" {% if not claude_launch_enabled %}selected{% endif %}>关</option></select></label>
-    <label>朗读音色<select name="tts_voice">{% for k, v in voices.items() %}<option value="{{ k }}" {% if k == voice %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
-  </div>
-  <div class="row" style="margin-top:10px">
-    <label style="flex:1 1 300px">Anthropic API key（用 Claude 时需要）　<b>{{ anthropic_status }}</b>
-      <input type="password" name="anthropic_api_key" autocomplete="off" placeholder="sk-ant-…，留空不修改"></label>
-    <label style="flex:1 1 300px">DeepSeek API key（语音识别和朗读一定要；AI 选 DeepSeek 时也用它）　<b>{{ deepseek_status }}</b>
+    <label style="flex:1 1 300px">DeepSeek API key　<b>{{ deepseek_status }}</b>
       <input type="password" name="deepseek_api_key" autocomplete="off" placeholder="sk-…，留空不修改"></label>
   </div>
-  <div class="row" style="margin-top:10px">
-    <label>电脑不在线时<select name="offline_enabled"><option value="1" {% if offline_enabled %}selected{% endif %}>设备直连 DeepSeek，照常听说</option><option value="" {% if not offline_enabled %}selected{% endif %}>设备只走时、响铃</option></select></label>
-    <label style="flex:1 1 300px">设备离线时用的 DeepSeek key（可以不填）　<b>{{ offline_key_status }}</b>
-      <input type="password" name="offline_deepseek_key" autocomplete="off" placeholder="留空 = 用上面那个；建议单独开一个限额的"></label>
-  </div>
-  <p class="muted" style="font-size:13px">这台电脑关机、睡眠或者后端没开时，设备自己连 DeepSeek 识别、理解、朗读：能问答、加提醒 / 待办 / 备忘、开计时（到点照样响），翻页看的是电脑最后一次在线时的页面，页脚写着“电脑离线”。离线时说的话存在设备上，电脑开了以后自动补上；要联网查的问题等电脑开了再查（2 小时内的），开 Claude Code 只能等电脑开着。<b>为此 DeepSeek key 会存进设备的 flash</b>，拿到设备的人插上 USB 能读出来，所以建议给设备单独开一个限额的 key 填在这里。选“只走时、响铃”后，设备下次同步时删掉存着的 key。</p>
-  <div class="row" style="margin-top:10px">
-    <label>拍小票入库后<select name="receipt_web_check"><option value="1" {% if receipt_web_check %}selected{% endif %}>用 Chrome 去超市网站核对</option><option value="" {% if not receipt_web_check %}selected{% endif %}>只看小票估</option></select></label>
-  </div>
-  <p class="muted" style="font-size:13px">小票读完先按小票估的放进库存，然后在后台开一个 Claude Code 会话，用这台电脑上的 Chrome（Claude in Chrome 扩展）去那家超市的网站（Sainsbury's、Tesco、Waitrose、Asda、Morrisons、Ocado）查每样东西怎么存放、能放多久，再改库存里的位置和到期日。只读网页、只开这家超市的网址。要开着 Chrome、Claude 扩展登录着；这一步用的是这台电脑 Claude Code 的 claude.ai 登录额度（Chrome 扩展只认这个），不是上面的 Anthropic key。</p>
-  <div class="row" style="margin-top:10px">
-    <label style="flex:1 1 420px">Claude Code 项目文件夹（语音只能让它去这个文件夹下面的一级文件夹里干活）
-      <input type="text" name="claude_projects_dir" value="{{ claude_projects_dir }}" placeholder="留空 = {{ claude_projects_default }}"></label>
-  </div>
-  <p class="muted" style="font-size:13px">对设备说“去 My Projects 里的 cv-studio 项目把上传按钮修一下”，这台电脑上会弹出一个终端窗口，开一个新的 Claude Code 会话去做，权限模式和 Remote Control 跟你平时自己开的一样；设备的 Claude 页能看到它，做完了会提醒。只有设备语音和这台电脑上的网页能开，局域网里的手机网页不行。{% if claude_exe %}claude：{{ claude_exe }}{% else %}<b>没找到 claude.exe，这个功能用不了。</b>{% endif %}</p>
-  <p class="muted" style="font-size:13px">key 只保存在这台电脑的本地数据库（server/data/fridge.db）。Claude 用结构化输出；DeepSeek 走它的 Anthropic 兼容接口（不思考时强制调用工具，思考时让它自己调用）。思考力度越高越准也越慢、越贵；Opus 5.5 和 Fable 5.2 不能不思考。{% if not work %}桌面控制台的“AI 模型”页和小程序设置里也能改，三处是同一份设置。{% endif %}新闻、股价、营业时间这类要联网的问题，由语音指令的 AI 判断后交给上面“联网查询”选的 Claude 带联网搜索去查（需要 Anthropic key；按次计费，比日常指令贵），查好后显示在设备上并朗读。</p>
+  <p class="muted" style="font-size:13px">语音识别和指令共用这一个密钥，保存在 Windows 和 Ubuntu 共用的数据库里，不会存进设备。</p>
   <button type="submit">保存</button>
   <span class="muted">　</span>
   <button type="submit" class="ghost" formaction="/settings/test-ai">测试 AI 连接（一次很小的调用）</button>
-  <span class="muted">　朗读试听：</span><audio controls preload="none" src="/settings/test-tts.wav"></audio>
 </div>
 </form>
-
-<div class="card">
-  <h2>天气地点</h2>
-  <p style="margin-top:0">当前：<b>{{ place.name if place else '未设置' }}</b>{% if place %}<span class="muted">（{{ '%.4f'|format(place.lat) }}, {{ '%.4f'|format(place.lon) }}，{{ place.tz }}）</span>{% endif %}</p>
-  <form method="get" action="/settings" class="row">
-    <label style="flex:1 1 300px">搜索城市（英文最准，例如 Chelmsford、London、Shanghai）<input type="text" name="q" value="{{ q }}"></label>
-    <button type="submit">搜索</button>
-  </form>
-  {% if q and not results %}<p class="muted">没找到“{{ q }}”，换个写法试试。</p>{% endif %}
-  {% if results %}
-  <table style="margin-top:8px">
-    {% for r in results %}
-    <tr><td>{{ r.label }}</td><td class="muted">{{ r.tz }}</td><td>
-      <form method="post" action="/settings/weather" style="margin:0">
-        <input type="hidden" name="name" value="{{ r.name }}"><input type="hidden" name="lat" value="{{ r.lat }}">
-        <input type="hidden" name="lon" value="{{ r.lon }}"><input type="hidden" name="tz" value="{{ r.tz }}">
-        <input type="hidden" name="admin1" value="{{ r.admin1 }}"><input type="hidden" name="country" value="{{ r.country }}">
-        <button type="submit" class="ghost">选这个</button></form></td></tr>
-    {% endfor %}
-  </table>
-  {% endif %}
-  <p class="muted" style="font-size:13px;margin-bottom:0">也可以对设备说“把天气地点换成曼彻斯特”。数据来自 Open-Meteo，每 30 分钟更新。</p>
-</div>
 
 <form method="post" action="/settings/general" onsubmit="document.getElementById('pages_order').value=[...document.querySelectorAll('#on .chip')].map(c=>c.dataset.p).join(',')">
 <div class="card">
   <h2>时间、提醒和设备</h2>
   <div class="row">
     <label>时区（当前 {{ tz_effective }}）<select name="timezone">
-      <option value="" {% if not timezone %}selected{% endif %}>跟随天气地点</option>
+      <option value="" {% if not timezone %}selected{% endif %}>跟随这台电脑（{{ system_tz or '认不出，用 Europe/London' }}）</option>
       {% for z in timezones %}<option value="{{ z }}" {% if z == timezone %}selected{% endif %}>{{ z }}</option>{% endfor %}</select></label>
     <label>时间格式<select name="time_format"><option value="24" {% if time_format != '12' %}selected{% endif %}>24 小时</option><option value="12" {% if time_format == '12' %}selected{% endif %}>12 小时</option></select></label>
     <label>首页时钟走时（分钟，0=不走）<input type="number" name="clock_minutes" min="0" max="60" value="{{ s.clock_minutes }}"></label>
-    <label>冰箱提前几天提醒<input type="number" name="warn_days" min="0" max="30" value="{{ s.warn_days }}"></label>
     <label>稍后提醒（分钟）<input type="number" name="snooze_minutes" min="1" max="120" value="{{ s.snooze_minutes }}"></label>
-    <label>没确认时每隔几分钟再响（0=只响一次）<input type="number" name="alarm_repeat_minutes" min="0" max="60" value="{{ s.alarm_repeat_minutes }}"></label>
-    <label>没确认时一共最多响几次<input type="number" name="alarm_max_rings" min="1" max="12" value="{{ s.alarm_max_rings }}"></label>
+    <label>没确认时每隔几分钟再提醒（0=只提醒一次）<input type="number" name="alarm_repeat_minutes" min="0" max="60" value="{{ s.alarm_repeat_minutes }}"></label>
+    <label>没确认时一共最多提醒几次<input type="number" name="alarm_max_rings" min="1" max="12" value="{{ s.alarm_max_rings }}"></label>
   </div>
   <div class="row" style="margin-top:10px">
     <label>用电池时多久联网同步一次（秒）<input type="number" name="sleep_seconds" min="300" max="86400" value="{{ s.sleep_seconds }}"></label>
-    <label>对外地址（留空自动：{{ detected_ip }}）<input type="text" name="public_host" value="{{ s.public_host }}" placeholder="{{ detected_ip }}"></label>
-    <label style="flex:0 0 auto"><input type="checkbox" name="pomodoro_last_break" value="1" {% if s.pomodoro_last_break == '1' %}checked{% endif %}> 番茄钟最后一轮后也休息</label>
+    <label>对外地址（{{ os_label }} 上的，留空自动：{{ detected_ip }}）<input type="text" name="public_host" value="{{ s.public_host }}" placeholder="{{ detected_ip }}"></label>
   </div>
   <h2 style="margin-top:14px">设备页面（拖动排序；拖到下面一行就不显示）</h2>
   <div id="on" class="chips" style="min-height:34px;padding:6px;border:1px dashed var(--line);border-radius:8px"
@@ -130,22 +71,17 @@ function drop(e, box) {
 </script>
 
 <div class="card">
-  <h2>设备连接信息（写进固件）</h2>
+  <h2>设备连接信息（配对时写进设备）</h2>
   <table>
     <tr><th>服务器（mDNS）</th><td><code>{{ mdns_host }}</code> 端口 <code>{{ port }}</code></td></tr>
     <tr><th>服务器（备用 IP）</th><td><code>{{ detected_ip }}</code></td></tr>
-    <tr><th>设备令牌</th><td><code>{{ token }}</code></td></tr>
-    <tr><th>手机访问地址</th><td><a href="{{ phone_url }}">{{ phone_url }}</a>（设备会把它写进 NFC，手机碰一下即可打开）</td></tr>
+    <tr><th>设备令牌</th><td>配对时自动写进设备，不在网页上显示</td></tr>
+    <tr><th>数据文件夹</th><td><code>{{ data_dir }}</code>（Windows 和 Ubuntu 共用）</td></tr>
+    <tr><th>手机访问地址</th><td><a href="{{ phone_url }}">{{ phone_url }}</a>（手机和电脑在同一个网络里时可以打开。
+      拿到这个链接的人都能看你的备忘录和待办，别发给别人）</td></tr>
   </table>
-  <div id="pair" style="display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin:12px 0">
-    <div style="background:#fff;line-height:0">{{ pair_svg|safe }}</div>
-    <p class="muted" style="font-size:13px;flex:1 1 240px;margin:0">微信小程序“墨水屏助手”：第一次打开时点“扫码配对”扫这个码（手机要连着家里的 Wi-Fi）。
-      用手机相机扫则直接打开网页版。码里含设备令牌，别发给别人。</p>
-  </div>
-  <p class="muted" style="font-size:13px">刷的是通用固件（工作版那种，不带配置）的设备：用 USB 线插到这台电脑上，到 <a href="/pair">配对设备</a> 页点“配对”就行，不用编译。</p>
-  <p class="muted" style="font-size:13px">生成固件配置：在 server 目录运行 <code>.venv\Scripts\python -m app.firmware_config C:\dev\note4\fridge-firmware</code>，Wi-Fi 名称和密码需要你自己填。</p>
-  <form method="post" action="/settings/clear/anthropic_api_key" style="display:inline"><button class="danger" type="submit">清除 Anthropic key</button></form>
+  <form method="post" action="/settings/rotate-web-token" style="display:inline" data-confirm="换一个手机访问地址？以前的链接和手机上的登录都会作废。" onsubmit="return confirm(this.dataset.confirm)"><button class="ghost" type="submit">换一个手机访问地址</button></form>
+  <p class="muted" style="font-size:13px">设备用 USB 线插到这台电脑上，到 <a href="/pair">配对设备</a> 页点“配对”。Windows 和 Ubuntu 用的是同一个数据文件夹，配对密钥和 mDNS 名两边一样，所以只要在其中一个系统里配对一次。</p>
   <form method="post" action="/settings/clear/deepseek_api_key" style="display:inline"><button class="danger" type="submit">清除 DeepSeek key</button></form>
-  <form method="post" action="/settings/clear/offline_deepseek_key" style="display:inline"><button class="danger" type="submit">清除设备用的 DeepSeek key</button></form>
 </div>
 {% endblock %}

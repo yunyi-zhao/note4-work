@@ -17,7 +17,7 @@ from typing import Any, Iterable, Literal
 from pydantic import BaseModel, Field
 
 from . import clock, db
-from .inventory import ApplyResult
+from .ops import ApplyResult
 
 REPEATS = {"none": "", "daily": "每天", "workdays": "工作日", "weekly": "每周", "monthly": "每月", "yearly": "每年"}
 MISSED_GRACE = timedelta(minutes=60)

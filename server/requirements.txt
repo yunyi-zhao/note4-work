@@ -1,0 +1,3 @@
+# 后端 + 测试
+-r requirements-server.txt
+pytest==9.2.0

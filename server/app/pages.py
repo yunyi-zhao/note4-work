@@ -10,11 +10,10 @@ from dataclasses import dataclass, field
 
 from PIL import Image
 
-from . import claude_screen, claude_watch, clock, db, inventory, memos, screens, todos, weather
+from . import claude_screen, claude_watch, clock, db, memos, screens, todos
 from .render import CLOCK_RECT, DeviceStatus
 
-PAGE_NAMES = {"home": "首页", "claude": "Claude Code", "plan": "工作计划", "todos": "待办", "fridge": "冰箱",
-              "memos": "备忘录", "weather": "天气"}
+PAGE_NAMES = {"home": "首页", "claude": "Claude Code", "plan": "工作计划", "todos": "待办", "memos": "备忘录"}
 STICKY_PAGES = {"claude"}  # 停在这页时设备不自动回首页（放在那里看 Claude 干没干完）
 
 
@@ -39,8 +38,6 @@ def screen_list() -> list[Screen]:
     for p in enabled_pages():
         if p == "todos":
             n = screens.todo_pages(len(todos.list_open()))
-        elif p == "fridge":
-            n = screens.fridge_pages(len(inventory.list_items()))
         elif p == "memos":
             n = screens.memo_pages(len(memos.list_memos()))
         else:
@@ -72,26 +69,18 @@ def render_screen(index: int, status: DeviceStatus) -> Rendered:
     lst = screen_list()
     index = index % len(lst) if lst else 0
     s = lst[index]
-    warn = db.get_int_setting("warn_days", 3)
     on = clock.today()
     clock_rect = None
     if s.page == "home":
-        work = db.profile() == "work"
-        img = screens.render_home(clock.now(), weather.forecast(), todos.today_items(on),
-                                  [] if work else inventory.list_items(), warn, status,
-                                  claude=claude_watch.summary() if work else None, work=work)
+        img = screens.render_home(clock.now(), todos.today_items(on), status, claude=claude_watch.summary())
         clock_rect = CLOCK_RECT
     elif s.page == "plan":
         img = screens.render_plan(todos.agenda(on, 7), clock.now(), status)
     elif s.page == "todos":
         img = screens.render_todos(todos.list_open(), s.sub, status)
-    elif s.page == "fridge":
-        items = inventory.list_items()
-        img = (screens.render_fridge_home(items, on, warn, status) if s.sub == 0
-               else screens.render_fridge_list(items, s.sub - 1, on, status))
     elif s.page == "memos":
         img = screens.render_memos(memos.list_memos(), s.sub, status)
-    elif s.page == "claude":
+    else:  # claude
         sm = claude_watch.summary()
         img = claude_screen.render_claude(sm, status)
         extra = {"X-Sticky": "1"}
@@ -101,6 +90,4 @@ def render_screen(index: int, status: DeviceStatus) -> Rendered:
             extra["X-Anim"] = f"{x},{y},{w},{h},{spec[0]},{spec[1]}"
             extra["X-Anim-Hash"] = claude_screen.anim_hash(sm.mood)
         return Rendered(img, index, len(lst), s.page, None, extra)
-    else:
-        img = screens.render_weather(weather.forecast(), status)
     return Rendered(img, index, len(lst), s.page, clock_rect)

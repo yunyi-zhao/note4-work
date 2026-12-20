@@ -11,7 +11,7 @@ import urllib.request
 
 def main() -> None:
     event = sys.argv[1] if len(sys.argv) > 1 else ""
-    port = sys.argv[2] if len(sys.argv) > 2 else "8780"
+    port = sys.argv[2] if len(sys.argv) > 2 else "8781"
     try:
         data = sys.stdin.buffer.read()
         req = urllib.request.Request(f"http://127.0.0.1:{port}/api/claude/hook?event={event}", data=data,

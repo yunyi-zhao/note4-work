@@ -22,7 +22,7 @@ header a { color:var(--fg); text-decoration:none; padding:3px 9px; border-radius
 header a.active { background:var(--accent); color:#fff; }
 main { max-width:1100px; margin:0 auto; padding:16px; }
 .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin-bottom:16px; }
-/* 碰 NFC 跳过来的那一项（/todos#todo-3 等）：高亮并留出顶部空间 */
+/* 链接到的那一项（/todos#todo-3 等）：高亮并留出顶部空间 */
 :target { scroll-margin-top:12px; outline:2px solid var(--accent); outline-offset:3px; border-radius:8px; }
 .card h2 { font-size:16px; margin:0 0 10px; }
 .flash { background:#e3f2ec; color:#0b5e43; border-radius:8px; padding:8px 12px; margin-bottom:14px; }
@@ -57,20 +57,18 @@ code { background:var(--bg); padding:1px 5px; border-radius:4px; }
 </head>
 <body>
 <header>
-  <h1>{{ '💼' if work else '🏠' }} {{ app_name }}</h1>
+  <h1>💼 {{ app_name }}</h1>
   <span class="muted hide-sm">{{ now_text }}</span>
   <nav>
-    {% for key, label, href in [("home","总览","/"),("todos","待办","/todos"),("memos","备忘录","/memos"),("fridge","冰箱","/fridge"),("pair","配对设备","/pair"),("settings","设置","/settings")] %}
-    {% if not (not work and key == "pair") %}
+    {% for key, label, href in [("home","总览","/"),("todos","提醒和待办","/todos"),("memos","备忘录","/memos"),("pair","配对设备","/pair"),("settings","设置","/settings")] %}
     <a href="{{ href }}" class="{{ 'active' if tab == key else '' }}">{{ label }}</a>
-    {% endif %}
     {% endfor %}
   </nav>
 </header>
 <main>
 {% if flash %}<div class="flash">{{ flash }}</div>{% endif %}
 {% if not keys_ok and tab != 'settings' %}
-<div class="card" style="border-color:var(--warn)"><b>还没配置 API key。</b> 语音功能需要 AI（Claude 或 DeepSeek）和 DeepSeek 语音的 key，请先到 <a href="/settings">设置</a> 填写。网页上手动管理不需要 key。</div>
+<div class="card" style="border-color:var(--warn)"><b>还没配置 DeepSeek API key。</b> 语音和文字指令需要这个密钥，请先到 <a href="/settings">设置</a> 填写。网页上手动管理不需要 key。</div>
 {% endif %}
 {% block content %}{% endblock %}
 </main>
