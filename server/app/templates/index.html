@@ -6,7 +6,7 @@
     <h2>文字指令 <span class="muted" style="font-weight:400;font-size:13px">（和对着设备说话效果一样，只是不经过语音识别）</span></h2>
     <form method="post" action="/command" class="row">
       <label style="flex:1 1 300px">说点什么<input type="text" name="text" required
-        placeholder="例如：明天下午三点提醒我开评审会；记一下测试服务器的地址是 10.0.0.8；Claude 做完了吗"></label>
+        placeholder="例如：明天下午三点提醒我开评审会；记一下测试服务器的地址是 10.0.0.8；Codex 做完了吗"></label>
       <button type="submit">执行</button>
     </form>
   </div>
@@ -37,7 +37,7 @@
       {% for e in events %}
       <tr>
         <td class="muted" style="white-space:nowrap">{{ e.at[5:16].replace('T', ' ') }}</td>
-        <td><span class="tag">{{ {'voice':'语音','web':'网页','web-text':'文字','alarm':'提醒','claude':'Claude','ota':'更新'}.get(e.source, e.source) }}</span></td>
+        <td><span class="tag">{{ {'voice':'语音','web':'网页','web-text':'文字','alarm':'提醒','codex':'Codex','ota':'更新'}.get(e.source, e.source) }}</span></td>
         <td>{% if e.transcript %}<span class="muted">“{{ e.transcript }}”</span><br>{% endif %}{{ e.reply or '' }}
           {% if e.detail and e.detail.changes %}<br><span class="muted">{{ e.detail.changes|join('；') }}</span>{% endif %}
           {% if e.detail and e.detail.timings_ms %}<br><span class="muted" style="font-size:12px">{% for k, v in e.detail.timings_ms.items() %}{{ k }} {{ v }}ms　{% endfor %}{{ e.detail.model or '' }}</span>{% endif %}</td>
@@ -59,12 +59,19 @@
     </div>
     <p class="muted" style="font-size:13px">墨水屏上显示的就是这些图（400×300 黑白），设备用 ▲▼ 按这个顺序翻页。首页的时钟由设备每分钟自己走。</p>
   </div>
-  <div class="card" id="claude">
-    <h2>Claude Code</h2>
-    {% if claude_sessions %}
-    <table>{% for c in claude_sessions %}<tr><td>{{ c.project }}</td><td>{% if c.state == 'waiting' %}<span class="tag d-urgent">等你确认</span>{% elif c.state == 'working' %}<span class="tag d-soon">在干活</span>{% elif c.state == 'done' %}<span class="tag">做完了</span>{% else %}<span class="tag">空闲</span>{% endif %}</td></tr>{% endfor %}</table>
-    {% else %}<p class="muted" style="margin:0">这次开机以来还没有 Claude Code 会话。</p>{% endif %}
-  </div>
+  {% include "codex.html" %}
+  <script>
+    setInterval(async () => {
+      if (document.hidden) return;
+      try {
+        const response = await fetch('/preview/codex-status', {cache:'no-store'});
+        if (!response.ok) return;
+        const next = new DOMParser().parseFromString(await response.text(), 'text/html').getElementById('codex');
+        const current = document.getElementById('codex');
+        if (next && current && !current.isEqualNode(next)) current.replaceWith(next);
+      } catch {}
+    }, 15000);
+  </script>
   <div class="card">
     <h2>设备</h2>
     {% if not devices %}<p class="muted">设备还没连上来过。</p>{% endif %}

@@ -1,5 +1,5 @@
 # NOTE4 移动工作助手：卸载（从「设置 > 应用」或开始菜单里的「卸载 NOTE4 移动工作助手」运行）。
-# 停掉后端，去掉 Claude Code 钩子、自启动、快捷方式、防火墙规则和卸载登记。
+# 停掉后端，去掉 Codex 钩子、自启动、快捷方式、防火墙规则和卸载登记。
 # 数据在共用的数据文件夹里（Ubuntu 那边也在用），会问要不要一起删；默认留着。快速启动不会自动打开。
 param([switch]$RemoveData, [switch]$KeepData, [switch]$Quiet)
 $ErrorActionPreference = 'Continue'

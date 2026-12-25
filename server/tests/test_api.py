@@ -24,7 +24,7 @@ def test_frame_screens_and_not_modified(client, device_headers):
     assert client.get(f"/api/device/frame?screen=0&have={h}", headers=device_headers).status_code == 304
     pages_seen = [client.get(f"/api/device/frame?screen={i}", headers=device_headers).headers["x-page"]
                   for i in range(5)]
-    assert pages_seen == ["home", "claude", "plan", "todos", "memos"]  # 只有提醒、备忘、Claude Code
+    assert pages_seen == ["home", "codex", "plan", "todos", "memos"]  # 只有提醒、备忘、Codex
     r = client.get("/api/device/frame?screen=5", headers=device_headers)  # 越界就绕回
     assert r.headers["x-page"] == "home" and "x-clock" in r.headers
     assert db.get_device("test-dev")["battery"] == 77
@@ -88,7 +88,7 @@ def test_voice_pipeline_with_mocks(client, device_headers, monkeypatch):
     assert r.status_code == 200, body
     assert body["timings_ms"]["dev_beep"] == 900 and body["timings_ms"]["dev_wait"] == 300
     assert not body["error"] and len(body["changes"]) == 2
-    assert body["screen"] == 3  # 待办是第 4 屏（首页、Claude、工作计划之后）
+    assert body["screen"] == 3  # 待办是第 4 屏（首页、Codex、工作计划之后）
     assert body["audio"] is None and "task" not in body  # 只要语音输入：不朗读，也不联网查
     assert "用户说：明天下午三点提醒我开评审会" in calls["ai"]
     assert client.get("/api/device/frame?view=voice", headers=device_headers).status_code == 200
@@ -123,7 +123,7 @@ def test_web_pages_forms_and_lan_auth(client, device_headers):
     assert client.post("/memos", data={"title": "", "body": "VPN 用公司的那个"}, follow_redirects=False).status_code == 303
     assert "VPN 用公司的那个" in client.get("/memos").text and "写周报" in client.get("/todos").text
     home = client.get("/").text
-    assert "Claude Code" in home and "冰箱" not in home and "天气" not in home
+    assert "Codex" in home and "冰箱" not in home and "天气" not in home
 
     from app.main import app
     token = db.ensure_web_token()

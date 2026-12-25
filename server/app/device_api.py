@@ -1,7 +1,7 @@
 """设备接口（墨水屏固件调用）。所有请求都要带 X-Device-Token。
 
 固件是“瘦终端”：画面全部由这里渲染；设备只负责显示、按键、录音、本地走时和按时提醒。
-这个版本在办公室用，设备完全不出声：语音只做输入，不给设备任何音频；提醒到点和 Claude Code 提醒都只亮屏
+这个版本在办公室用，设备完全不出声：语音只做输入，不给设备任何音频；提醒到点和 Codex 提醒都只亮屏
 （固件 FRIDGE_SPEAKER = 0，提醒时闪指示灯）。
 
   GET  /api/device/config                   开机拿配置（时区、时钟、睡眠间隔、状态条位置、固件更新）
@@ -13,10 +13,10 @@
   GET  /api/device/alarms                   接下来 48 小时要响的提醒
   POST /api/device/alarm/ack                {"id":..., "action": "done|snooze|dismiss"}
   POST /api/device/voice                    请求体为 16 位 PCM WAV；返回 JSON（识别出的话、回复、之后显示第几屏）
-  GET  /api/device/task/{id}                Claude Code 提醒（/config 的 "result" 给出 id）：设备显示 Claude 页，不出声
+  GET  /api/device/task/{id}                Codex 提醒（/config 的 "result" 给出 id）：设备显示 Codex 页，不出声
   GET  /api/device/firmware/{version}       无线更新用的固件 .bin（/config 的 "ota" 里给出地址、大小、SHA-256；见 ota.py）
   GET  /api/device/offline/font             设备自己画中文用的字库（GB2312，16 / 20 px；见 fontpack.py）
-  GET  /api/device/anim?screen=N            Claude 页的小动画
+  GET  /api/device/anim?screen=N            Codex 页的小动画
 
 每个请求都带状态头：X-Device-Id、X-Battery、X-Charging、X-Fw（固件版本 = 编译时间戳）、X-Rssi、
 X-Ssid（连着的 Wi-Fi，UTF-8 百分号编码）；
@@ -35,23 +35,23 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, R
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import alarms, claude_screen, claude_watch, clock, db, fontpack, ota, pages, render, screens, security, voice
+from . import alarms, codex_screen, codex_watch, clock, db, fontpack, ota, pages, render, screens, security, voice
 
 log = logging.getLogger("fridge.device")
 router = APIRouter(prefix="/api/device")
 
 POLL_SECONDS_USB = 300  # 插着 USB（不睡眠）时多久主动同步一次
-POLL_SECONDS_ACTIVE = 15  # 有 Claude Code 会话在干活 / 等你时：插着 USB 每 15 秒同步（提醒及时）
+POLL_SECONDS_ACTIVE = 15  # 有 Codex 会话在干活 / 等你时：插着 USB 每 15 秒同步（提醒及时）
 SLEEP_SECONDS_ACTIVE = 120  # 同上，用电池时最多睡 2 分钟
 
 
 def poll_seconds() -> int:
-    return POLL_SECONDS_ACTIVE if claude_watch.active() else POLL_SECONDS_USB
+    return POLL_SECONDS_ACTIVE if codex_watch.active() else POLL_SECONDS_USB
 
 
 def sleep_seconds() -> int:
     s = db.get_int_setting("sleep_seconds", 1800)
-    return min(s, SLEEP_SECONDS_ACTIVE) if claude_watch.active() else s
+    return min(s, SLEEP_SECONDS_ACTIVE) if codex_watch.active() else s
 
 
 def _int(v: str | None) -> int | None:
@@ -101,8 +101,8 @@ def render_frame(device_id: str, screen: int, view: str | None, alarm_id: str | 
     st = status_for(device_id)
     if view == "voice":
         v = voice.last_view(device_id) or render.VoiceView(reply="按住圆键说话，比如“明天早上七点提醒我起床”。")
-        if v.kind == "claude":  # Claude Code 提醒：显示当前的 Claude 页
-            return render.frame_bytes(claude_screen.render_claude(claude_watch.summary(), st)), {"X-View": "voice"}
+        if v.kind == "codex":  # Codex 提醒：显示当前的 Codex 页
+            return render.frame_bytes(codex_screen.render_codex(codex_watch.summary(), st)), {"X-View": "voice"}
         return render.frame_bytes(screens.render_voice(v, st)), {"X-View": "voice"}
     if view == "alarm":
         a = alarms.find(alarm_id or "")
@@ -140,7 +140,7 @@ def config(request: Request, device_id: str = Depends(device_context)) -> JSONRe
         "alarm_repeat_window_s": alarms.repeat_window_s(),
         "glyph_hash": render.frame_hash(glyphs),
         "server_time": int(time.time()),
-        # 设备睡着时来的 Claude Code 提醒：去 /task/{id} 取
+        # 设备睡着时来的 Codex 提醒：去 /task/{id} 取
         "result": _pending_result(),
         # 控制台推送了比设备上新的固件：{"version", "size", "sha256", "url"}，设备下载后装进另一个程序槽
         "ota": ota.offer_for(fw) if ota.mobile_firmware(fw) else None,
@@ -253,38 +253,38 @@ async def post_voice(
     }, headers=_time_headers())
 
 
-# ---------------------------------------------------------------- Claude Code 提醒
+# ---------------------------------------------------------------- Codex 提醒
 
 def _pending_result() -> str | None:
-    notice = claude_watch.pending_notice()
+    notice = codex_watch.pending_notice()
     return notice["id"] if notice else None
 
 
 @router.get("/task/{task_id}")
 def task_status(task_id: str, device_id: str = Depends(device_context)) -> JSONResponse:
-    notice = claude_watch.get_notice(task_id) if task_id.startswith("cc-") else None
+    notice = codex_watch.get_notice(task_id) if task_id.startswith("cc-") else None
     if notice is None:
         raise HTTPException(status_code=404)
-    voice.remember_view(device_id, render.VoiceView(reply=notice["text"], kind="claude"))
-    claude_watch.mark_delivered(task_id)
-    return JSONResponse({"status": "done", "answer": notice["text"], "screen": _claude_screen(),
-                         "audio": None},  # 办公室用：只亮屏显示 Claude 页，不出声
+    voice.remember_view(device_id, render.VoiceView(reply=notice["text"], kind="codex"))
+    codex_watch.mark_delivered(task_id)
+    return JSONResponse({"status": "done", "answer": notice["text"], "screen": _codex_screen(),
+                         "audio": None},  # 办公室用：只亮屏显示 Codex 页，不出声
                         headers=_time_headers())
 
 
-def _claude_screen() -> int:
-    """提醒看完后回到 Claude 页（没开这一页就回首页）。"""
-    return pages.first_screen_of("claude") if "claude" in pages.enabled_pages() else 0
+def _codex_screen() -> int:
+    """提醒看完后回到 Codex 页（没开这一页就回首页）。"""
+    return pages.first_screen_of("codex") if "codex" in pages.enabled_pages() else 0
 
 
 @router.get("/anim")
 def anim(screen: int = Query(0, ge=0, le=9999), device_id: str = Depends(device_context)) -> Response:
-    """第 N 屏的小动画全部帧（每帧 w*h/8 字节，按 X-Anim 给的区域局刷）。目前只有 Claude 页有。"""
+    """第 N 屏的小动画全部帧（每帧 w*h/8 字节，按 X-Anim 给的区域局刷）。目前只有 Codex 页有。"""
     lst = pages.screen_list()
-    if not lst or lst[screen % len(lst)].page != "claude":
+    if not lst or lst[screen % len(lst)].page != "codex":
         raise HTTPException(status_code=404)
-    mood = claude_watch.summary().mood
-    if not claude_screen.anim_spec(mood):
+    mood = codex_watch.summary().mood
+    if not codex_screen.anim_spec(mood):
         raise HTTPException(status_code=404)
-    return Response(content=claude_screen.anim_bytes(mood), media_type="application/octet-stream",
-                    headers={"X-Anim-Hash": claude_screen.anim_hash(mood)})
+    return Response(content=codex_screen.anim_bytes(mood), media_type="application/octet-stream",
+                    headers={"X-Anim-Hash": codex_screen.anim_hash(mood)})

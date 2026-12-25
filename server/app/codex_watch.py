@@ -1,17 +1,6 @@
-"""Claude Code 会话监视：这台电脑上的 Claude Code 通过 HTTP 钩子把事件发到 /api/claude/hook，
-这里汇总成“谁在干活 / 谁在等你确认 / 都做完了”，墨水屏的 Claude 页显示，需要时给设备发提醒（亮屏显示 Claude 页，不出声）。
+"""接收本机 Codex 会话事件，按项目显示轮次状态，长任务结束或等待批准时提醒。
 
-钩子在 ~/.claude/settings.json：SessionStart、UserPromptSubmit、PostToolUse、Notification、Stop、SessionEnd
-都是后台运行（async）的 curl，把钩子的输入 JSON POST 到 http://127.0.0.1:8781/api/claude/hook?event=…，
-失败也返回 0——后端没开时 Claude Code 不报错、不变慢。后台运行意味着事件可能乱序到达，见 LATE_EVENT_S。
-只记会话 id、项目文件夹名、状态和时间，不存提示词和工具内容（只看一眼提示词是不是自动发的）。
-
-提醒规则（人在电脑前时不打扰）：
-- 有会话“等你确认”超过 WAITING_NOTIFY_AFTER_S 还没处理 → “xx 在等你确认”。
-- 所有会话都停下来了，其中有一轮干了至少 DONE_NOTIFY_MIN_WORK_S，且停下后 DONE_SETTLE_S 内没有新一轮
-  → “所有 Claude Code 会话都做完了”（只有一个会话时说“xx 做完了”）。
-  只算你发消息开始的那一轮（by_user）：会话自己醒过来干的（后台任务做完的 <task-notification>、/loop 定时唤醒、
-  没有提交事件就开始的一轮）做完了不报，所以一件事只说一遍“做完了”，直到你再给它发消息。
+不存储提示词、回复或命令。SessionEnd 关闭会话，Interrupt 中断当前轮次。
 """
 
 from __future__ import annotations
@@ -28,7 +17,7 @@ from typing import Any
 
 from . import db
 
-log = logging.getLogger("fridge.claude")
+log = logging.getLogger("fridge.codex")
 
 WORKING, WAITING, DONE, IDLE = "working", "waiting", "done", "idle"
 STALE_WORKING_S = 30 * 60      # “干活中”却这么久没有任何事件：多半是窗口直接关了或者卡住了
@@ -43,6 +32,8 @@ GENERIC_DIRS = {"server", "src", "app", "backend", "frontend", "firmware", "web"
 AUTO_PROMPT_PREFIXES = ("<", "This session is being continued from a previous conversation")
 
 _lock = threading.Lock()
+_closed: dict[str, float] = {}
+INTERRUPTED = "interrupted"
 
 
 @dataclass
@@ -94,10 +85,10 @@ def prompt_from_user(prompt: Any) -> bool:
 def sessions(include_hidden: bool = False) -> list[Session]:
     now = time.time()
     with db.connect() as conn:
-        rows = [_row(r) for r in conn.execute("SELECT * FROM claude_sessions").fetchall()]
+        rows = [_row(r) for r in conn.execute("SELECT * FROM codex_sessions").fetchall()]
     if not include_hidden:
-        rows = [s for s in rows if s.active or s.stale or now - s.updated_at < HIDE_AFTER_S]
-    order = {WAITING: 0, WORKING: 1, DONE: 2, IDLE: 3}
+        rows = [s for s in rows if s.active or now - s.updated_at < HIDE_AFTER_S]
+    order = {WAITING: 0, WORKING: 1, INTERRUPTED: 2, DONE: 3, IDLE: 4}
     rows.sort(key=lambda s: (1 if s.stale else 0, order.get(s.state, 9), -s.state_since))
     return rows
 
@@ -128,57 +119,87 @@ def forget_before_boot(boot: float | None = None) -> int:
     if boot is None:
         return 0
     with _lock, db.connect() as conn:
-        n = conn.execute("DELETE FROM claude_sessions WHERE updated_at < ?", (boot,)).rowcount
+        n = conn.execute("DELETE FROM codex_sessions WHERE updated_at < ?", (boot,)).rowcount
     if n:
-        log.info("forgot %d Claude Code sessions from before this boot", n)
+        log.info("forgot %d Codex sessions from before this boot", n)
     return n
 
 
 # ---------------------------------------------------------------- 钩子事件
 
 def handle(payload: dict[str, Any], event: str | None = None) -> None:
+    """同一轮的迟到事件不能覆盖完成或中断，也不能结束下一轮。"""
+    from hook_post import EVENTS
+
     event = str(payload.get("hook_event_name") or event or "")
-    sid = str(payload.get("session_id") or "")[:80]
-    if not sid or not event:
+    sid = str(payload.get("session_id") or "")[:100]
+    tid = str(payload.get("turn_id") or "")[:100]
+    if not sid or event not in EVENTS or payload.get("agent_id") or payload.get("parent_thread_id"):
         return
     now = time.time()
+    project = project_label(payload.get("project") or payload.get("cwd"))[:60]
     with _lock, db.connect() as conn:
-        r = conn.execute("SELECT * FROM claude_sessions WHERE id = ?", (sid,)).fetchone()
+        r = conn.execute("SELECT * FROM codex_sessions WHERE id = ?", (sid,)).fetchone()
         if event == "SessionEnd":
-            conn.execute("DELETE FROM claude_sessions WHERE id = ?", (sid,))
+            conn.execute("DELETE FROM codex_sessions WHERE id = ?", (sid,))
+            # SessionEnd 同步运行，其他后台钩子可能还在路上。
+            _closed[sid] = now
+            for key in list(_closed):
+                if now - _closed[key] > LATE_EVENT_S:
+                    del _closed[key]
+            return
+        if event in ("SessionStart", "UserPromptSubmit"):
+            _closed.pop(sid, None)
+        elif now - _closed.get(sid, 0) < LATE_EVENT_S:
             return
         if r is None:
-            conn.execute("""INSERT INTO claude_sessions(id, project, state, started_at, state_since, updated_at)
-                            VALUES(?, ?, ?, ?, ?, ?)""", (sid, project_label(payload.get("cwd")), IDLE, now, now, now))
-            r = conn.execute("SELECT * FROM claude_sessions WHERE id = ?", (sid,)).fetchone()
+            conn.execute("""INSERT INTO codex_sessions(id, project, state, started_at, state_since, updated_at)
+                            VALUES(?, ?, ?, ?, ?, ?)""", (sid, project, IDLE, now, now, now))
+            r = conn.execute("SELECT * FROM codex_sessions WHERE id = ?", (sid,)).fetchone()
         s = _row(r)
-        state, message, turn_started, notified, by_user = s.state, s.message, s.turn_started, s.notified, s.by_user
+        current = r["turn_id"]
+        same_turn = bool(tid and tid == current)
+        ended = s.state in (DONE, INTERRUPTED)
+        if tid and current and not same_turn and event not in ("UserPromptSubmit", "SessionStart"):
+            # 允许后端漏收首条提交后，下一轮从工具事件恢复。
+            if not (ended and event in ("PreToolUse", "PermissionRequest") and now - s.state_since > LATE_EVENT_S):
+                return
+        if ended and same_turn:
+            return
+        if event == "SessionStart" and s.active:
+            return
+        state, started, notified, by_user = s.state, s.turn_started, s.notified, s.by_user
         if event == "UserPromptSubmit":
-            state, message, turn_started, notified = WORKING, None, now, False
-            by_user = prompt_from_user(payload.get("prompt"))
-        elif event in ("PostToolUse", "PostToolUseFailure"):
-            if state == DONE and now - s.state_since < LATE_EVENT_S:
-                pass  # 钩子在后台跑，上一轮最后一次工具调用的事件可能比 Stop 晚到：不算新一轮
-            elif state == WAITING:  # 刚批准了权限：还是同一轮
-                state, message = WORKING, None
-                turn_started = turn_started or now
-            elif state != WORKING:  # 没有提交事件就开始了新一轮：会话自己醒过来的（或者漏了开头），做完了不报
-                state, message, turn_started, by_user = WORKING, None, now, False
-        elif event == "Notification":
-            # 做完以后过一会儿 Claude Code 会提示“在等你输入”，那不算等你确认
-            if state in (WORKING, WAITING):
-                if state != WAITING:
-                    notified = False
+            if not same_turn:
+                state, started, notified = WORKING, now, False
+            by_user = payload.get("by_user") is not False and prompt_from_user(payload.get("prompt"))
+        elif event in ("PreToolUse", "PostToolUse", "PermissionRequest"):
+            if ended and not tid and now - s.state_since < LATE_EVENT_S:
+                return
+            if not s.active:
+                started, by_user = now, False
+            if event == "PermissionRequest":
                 state = WAITING
-                message = str(payload.get("message") or "")[:120] or None
+                if s.state != WAITING:
+                    notified = False
+            elif event == "PostToolUse" or state != WAITING:
+                state = WORKING
+        elif event == "Interrupt":
+            state, by_user = INTERRUPTED, False
         elif event == "Stop":
-            state, message = DONE, None
+            if s.state == INTERRUPTED and not tid:
+                return
+            state = DONE
         elif event == "SessionStart":
-            pass  # 只是登记一下（新开 / 恢复 / 清空）
-        state_since = now if state != s.state else s.state_since
-        conn.execute("""UPDATE claude_sessions SET state = ?, message = ?, turn_started = ?, state_since = ?,
-                        updated_at = ?, notified = ?, by_user = ? WHERE id = ?""",
-                     (state, message, turn_started, state_since, now, int(notified), int(by_user), sid))
+            state, started, by_user, notified = IDLE, None, False, False
+            current = ""
+        if s.state == WAITING and state != WAITING:
+            conn.execute("UPDATE notices SET delivered=1 WHERE kind='codex' AND delivered=0 AND text LIKE '%在等你确认。'")
+        state_since = now if state != s.state or (event == "UserPromptSubmit" and not same_turn) else s.state_since
+        conn.execute("""UPDATE codex_sessions SET project=?, state=?, message=NULL, turn_started=?,
+                        state_since=?, updated_at=?, notified=?, by_user=?, turn_id=? WHERE id=?""",
+                     (project if project != "?" else s.project, state, started, state_since, now,
+                      int(notified), int(by_user), tid or current, sid))
 
 
 # ---------------------------------------------------------------- 提醒
@@ -199,20 +220,22 @@ def check(now: float | None = None) -> str | None:
             names = "、".join(_names(due))
             text = f"{names} 在等你确认。"
             with db.connect() as conn:
-                conn.executemany("UPDATE claude_sessions SET notified = 1 WHERE id = ?", [(s.id,) for s in due])
+                conn.executemany("UPDATE codex_sessions SET notified = 1 WHERE id = ?", [(s.id,) for s in due])
             _notice(text)
             return text
         if any(s.active for s in all_s):
             return None
-        last = _kv_get("claude_done_notice")
+        last = _kv_get("codex_done_notice")
         finished = [s for s in all_s if s.state == DONE and s.state_since > last]
         long_ones = [s for s in finished if s.by_user and s.turn_started
                      and s.state_since - s.turn_started >= DONE_NOTIFY_MIN_WORK_S]
         if not long_ones or now - max(s.state_since for s in finished) < DONE_SETTLE_S:
             return None
-        db.cache_put("claude_done_notice", now, "{}")
-        text = (f"{_names(long_ones)[0]} 做完了。" if len(all_s) <= 1
-                else "所有 Claude Code 会话都做完了。")
+        db.cache_put("codex_done_notice", now, "{}")
+        text = (f"{_names(long_ones)[0]} 做完了。" if len(long_ones) == 1 and len(all_s) <= 1
+                else "所有 Codex 会话都做完了。")
+        if any(s.state == INTERRUPTED or s.stale for s in all_s):
+            text = "、".join(_names(long_ones)) + " 做完了。"
         _notice(text)
         return text
 
@@ -222,25 +245,26 @@ def _names(items: list[Session]) -> list[str]:
 
 
 def _notice(text: str) -> None:
+    # 固件通过 cc- 识别会话提醒并在显示后回到状态页。
     nid = "cc-" + secrets.token_hex(5)
     with db.connect() as conn:
         conn.execute("UPDATE notices SET delivered = 1 WHERE delivered = 0")  # 旧的作废，只送最新的
-        conn.execute("INSERT INTO notices(id, kind, text, created_at, created_ts) VALUES(?, 'claude', ?, ?, ?)",
+        conn.execute("INSERT INTO notices(id, kind, text, created_at, created_ts) VALUES(?, 'codex', ?, ?, ?)",
                      (nid, text, db.now_iso(), time.time()))
-    db.log_event("claude", None, text, {"notice": nid})
-    log.info("claude notice %s: %s", nid, text)  # 设备取走后亮屏显示 Claude 页（不出声）
+    db.log_event("codex", None, text, {"notice": nid})
+    log.info("codex notice %s: %s", nid, text)  # 设备取走后亮屏显示 Codex 页（不出声）
 
 
 def pending_notice() -> dict[str, Any] | None:
     with db.connect() as conn:
-        r = conn.execute("SELECT * FROM notices WHERE delivered = 0 AND created_ts >= ? ORDER BY created_ts DESC "
+        r = conn.execute("SELECT * FROM notices WHERE kind = 'codex' AND delivered = 0 AND created_ts >= ? ORDER BY created_ts DESC "
                          "LIMIT 1", (time.time() - NOTICE_TTL_S,)).fetchone()
     return dict(r) if r else None
 
 
 def get_notice(nid: str) -> dict[str, Any] | None:
     with db.connect() as conn:
-        r = conn.execute("SELECT * FROM notices WHERE id = ?", (nid,)).fetchone()
+        r = conn.execute("SELECT * FROM notices WHERE kind = 'codex' AND id = ?", (nid,)).fetchone()
     return dict(r) if r else None
 
 
@@ -263,10 +287,10 @@ def start_checker(interval_s: float = 3.0) -> None:
             try:
                 check()
             except Exception as exc:  # noqa: BLE001 - 后台线程不能死
-                log.warning("claude check failed: %s", exc)
+                log.warning("codex check failed: %s", exc)
             time.sleep(interval_s)
 
-    threading.Thread(target=loop, name="claude-watch", daemon=True).start()
+    threading.Thread(target=loop, name="codex-watch", daemon=True).start()
 
 
 # ---------------------------------------------------------------- 给屏幕用
@@ -291,6 +315,8 @@ def summary() -> Summary:
         mood = WAITING
     elif working:
         mood = WORKING
+    elif any(s.state == INTERRUPTED for s in ss) and not done:
+        mood = INTERRUPTED
     elif done:
         mood = DONE
     elif ss:
@@ -298,6 +324,16 @@ def summary() -> Summary:
     else:
         mood = "none"
     return Summary(ss, working, waiting, done, idle, mood)
+
+
+def status_line() -> str:
+    """语音查询只提供项目名和状态。"""
+    labels = {WORKING: "在干活", WAITING: "等你确认", DONE: "做完了", IDLE: "空闲", INTERRUPTED: "已中断"}
+    ss = sessions()
+    if not ss:
+        return "Codex：现在没有会话"
+    return "Codex 会话：" + "、".join(
+        f"{s.project}（{'无响应' if s.stale else labels.get(s.state, s.state)}）" for s in ss[:8])
 
 
 def debug_dump() -> str:

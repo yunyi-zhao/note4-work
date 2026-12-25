@@ -2,7 +2,7 @@ from datetime import date, datetime, timedelta
 
 import pytest
 
-from app import alarms, assistant, claude_watch, clock, db, llm, memos, render, screens, todos
+from app import alarms, assistant, codex_watch, clock, db, llm, memos, render, screens, todos
 from app.assistant import AssistantResult
 from app.memos import MemoOp
 from app.todos import TodoOp
@@ -204,7 +204,7 @@ def test_requires_deepseek_key():
 def test_assistant_applies_reminders_and_memos(monkeypatch):
     tomorrow = (clock.today() + timedelta(days=1)).isoformat()
     captured = {}
-    claude_watch.handle({"session_id": "s1", "cwd": "/home/me/paper"}, "UserPromptSubmit")
+    codex_watch.handle({"session_id": "s1", "cwd": "/home/me/paper"}, "UserPromptSubmit")
 
     def fake_structured(system, user, schema):
         captured["user"] = user

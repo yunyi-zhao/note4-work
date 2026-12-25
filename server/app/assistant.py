@@ -1,7 +1,7 @@
-"""语音助手大脑：一次 AI 调用，处理工作提醒（带日期 / 时间的待办）和备忘录，也能回答 Claude Code 现在的情况。
+"""语音助手大脑：一次 AI 调用，处理工作提醒（带日期 / 时间的待办）和备忘录，也能回答 Codex 现在的情况。
 
 AI 只负责“理解”：返回要做的改动和一句回复；改动由各模块执行并校验，AI 不直接碰数据库。
-上下文里带上当前时间、待办、备忘、Claude Code 会话和 10 分钟内的对话，所以能接着上一句说。
+上下文里带上当前时间、待办、备忘、Codex 会话和 10 分钟内的对话，所以能接着上一句说。
 这个版本只要语音输入：回复只显示在墨水屏上，不朗读。
 """
 
@@ -14,19 +14,19 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from . import claude_watch, clock, db, llm, memos, todos
+from . import codex_watch, clock, db, llm, memos, todos
 from .memos import MemoOp
 from .todos import TodoOp
 
 CONVERSATION_WINDOW_S = 600
 CONVERSATION_TURNS = 6
-PAGES = ("home", "claude", "plan", "todos", "memos")
+PAGES = ("home", "codex", "plan", "todos", "memos")
 
 
 class AssistantResult(BaseModel):
     todos: list[TodoOp] = Field(default_factory=list, description="工作提醒 / 待办改动；不涉及就空列表")
     memos: list[MemoOp] = Field(default_factory=list, description="备忘录改动；不涉及就空列表")
-    show: Literal["home", "claude", "plan", "todos", "memos"] | None = Field(
+    show: Literal["home", "codex", "plan", "todos", "memos"] | None = Field(
         default=None, description="回复后设备最适合显示哪一页；没有特别合适的就 null")
     reply: str = Field(description="给用户的简短中文回复，显示在墨水屏上")
 
@@ -39,14 +39,14 @@ SYSTEM_PROMPT = """你是跟着笔记本电脑走的墨水屏工作助手。用�
    - 完成 → complete，删除 → delete，修改 / 改时间 → update（都要填 todo_id）。重复用 repeat。note 只放用户额外交代的细节（比如“带上电脑”），不要写“用户说…”或你对时间的推断，一般留空。
    - “今天有什么安排 / 明天要干嘛 / 下午几点开会”按时间顺序根据待办回答，ops 为空。
 2. 备忘录（memos）：“记一下 / 帮我记住 …” → add，自己起一个 10 字以内的标题，正文保留所有细节（数字、人名、地址、命令）。“服务器密码提示放哪了”这类问题根据备忘录内容回答，ops 为空。修改、删除要填 memo_id。
-3. Claude Code 的情况：上下文里有这台电脑上 Claude Code 会话的状态（在干活 / 等你确认 / 做完了）。用户问“Claude 做完了吗 / 哪个在等我”就照实回答，show 填 claude。你不能替用户操作 Claude Code，也不能开新会话。
+3. Codex 的情况：上下文里有这台电脑上 Codex 会话的状态（在干活 / 等你确认 / 做完了）。用户问“Codex 做完了吗 / 哪个在等我”就照实回答，show 填 codex。你不能替用户操作 Codex，也不能开新会话。
 
 规则：
 - 一句话可以同时涉及多件事，就分别放进对应列表。
 - 只改用户明确要求的东西，不要编造待办或备忘里没有的内容。
 - 日期一律按“现在”换算成 YYYY-MM-DD，时间用 24 小时制 HH:MM。
 - reply 显示在墨水屏上（不朗读）：先说做了什么（“好的，明早九点半提醒你站会”），一般一两句、50 字以内；回答安排、备忘内容时可以长一点，但不超过 120 字。不要用 Markdown、列表符号、表情。
-- 和这三件事无关的（天气、新闻、闲聊、算数等）不要回答，简短说明你能帮什么：记提醒、记备忘、看 Claude Code 的情况。"""
+- 和这三件事无关的（天气、新闻、闲聊、算数等）不要回答，简短说明你能帮什么：记提醒、记备忘、看 Codex 的情况。"""
 
 
 def system_prompt() -> str:
@@ -79,22 +79,15 @@ def remember(role: str, text: str) -> None:
         conn.execute("DELETE FROM conversation WHERE at < ?", (time.time() - 86400,))
 
 
-_STATE_CN = {claude_watch.WORKING: "在干活", claude_watch.WAITING: "等你确认", claude_watch.DONE: "做完了",
-             claude_watch.IDLE: "空闲"}
-
-
-def claude_line() -> str:
-    ss = claude_watch.sessions()
-    if not ss:
-        return "Claude Code：现在没有会话"
-    return "Claude Code 会话：" + "、".join(f"{s.project}（{_STATE_CN.get(s.state, s.state)}）" for s in ss[:8])
+def codex_line() -> str:
+    return codex_watch.status_line()
 
 
 def data_lines() -> list[str]:
     return [
         f"待办：{json.dumps([t.to_prompt() for t in todos.list_open()], ensure_ascii=False)}",
         f"备忘录：{json.dumps(memos.for_prompt(), ensure_ascii=False)}",
-        claude_line(),
+        codex_line(),
     ]
 
 

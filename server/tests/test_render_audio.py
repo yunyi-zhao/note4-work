@@ -3,7 +3,7 @@ from datetime import timedelta
 
 import numpy as np
 
-from app import audio, claude_watch, clock, memos, pages, render, screens, todos
+from app import audio, codex_watch, clock, memos, pages, render, screens, todos
 from conftest import sine
 
 
@@ -29,8 +29,8 @@ def test_every_screen_renders_with_data():
     for i in range(6):
         memos.add(f"备忘{i}", "很长的正文" * 20)
     for i in range(4):
-        claude_watch.handle({"session_id": f"s{i}", "cwd": f"/home/me/project-with-a-long-name-{i}"}, "UserPromptSubmit")
-    claude_watch.handle({"session_id": "s0", "message": "要你批准"}, "Notification")
+        codex_watch.handle({"session_id": f"s{i}", "cwd": f"/home/me/project-with-a-long-name-{i}"}, "UserPromptSubmit")
+    codex_watch.handle({"session_id": "s0", "message": "要你批准"}, "PermissionRequest")
     st = render.DeviceStatus(battery=50, charging=True)
     lst = pages.screen_list()
     assert [s.page for s in lst].count("todos") == 2 and [s.page for s in lst].count("memos") == 2

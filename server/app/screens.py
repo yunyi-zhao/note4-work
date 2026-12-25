@@ -1,4 +1,4 @@
-"""所有墨水屏页面：首页（时钟 + Claude Code 状态 + 今日安排）、Claude（见 claude_screen.py）、工作计划、待办、
+"""所有墨水屏页面：首页（时钟 + Codex 状态 + 今日安排）、Codex（见 codex_screen.py）、工作计划、待办、
 备忘录、语音结果、提醒到点。"""
 
 from __future__ import annotations
@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta
 
 from PIL import Image
 
-from . import claude_watch, clock, todos
+from . import codex_watch, clock, todos
 from .memos import Memo
 from .render import (BLACK, CLOCK_RECT, FOOTER_Y, HEADER_H, W, WHITE, DeviceStatus, VoiceView, battery_width,
                      draw_badge, draw_battery, draw_clock, draw_footer, draw_header, ellipsize, font, new_canvas,
@@ -24,19 +24,19 @@ def _pages(n: int, per: int) -> int:
 
 # ---------------------------------------------------------------- 首页
 
-def claude_line(sm: claude_watch.Summary) -> tuple[str, bool] | None:
+def codex_line(sm: codex_watch.Summary) -> tuple[str, bool] | None:
     """首页“今日安排”里的一行：有会话在等你确认时列出是哪几个（第二个值：要不要反白）；没人等时 None。"""
-    waiting = [s for s in sm.sessions if s.state == claude_watch.WAITING and not s.stale]
+    waiting = [s for s in sm.sessions if s.state == codex_watch.WAITING and not s.stale]
     if not waiting:
         return None
     names = "、".join(s.project for s in waiting[:3])
     return f"{names} 在等你确认", True
 
 
-def _claude_block(draw, sm: claude_watch.Summary | None) -> None:
-    """首页右上角：Claude Code 现在怎么样（一眼能看到有没有在等你）。"""
+def _codex_block(draw, sm: codex_watch.Summary | None) -> None:
+    """首页右上角：Codex 现在怎么样（一眼能看到有没有在等你）。"""
     x, f_lab = 252, font("small", 14)
-    draw.text((x, 6), "Claude Code", font=f_lab, fill=BLACK)
+    draw.text((x, 6), "Codex 会话", font=f_lab, fill=BLACK)
     if sm is None or not sm.sessions:
         draw.text((x, 36), "没有会话", font=font("regular", 20), fill=BLACK)
         return
@@ -48,8 +48,11 @@ def _claude_block(draw, sm: claude_watch.Summary | None) -> None:
     elif sm.working:
         draw.text((x, 30), f"{sm.working} 个在干活", font=font("bold", 22), fill=BLACK)
         sub = f"{sm.done} 个做完了" if sm.done else ""
+    elif sm.mood == codex_watch.INTERRUPTED:
+        draw.text((x, 30), "已中断", font=font("bold", 22), fill=BLACK)
+        sub = f"{len(sm.sessions)} 个会话"
     elif sm.done:
-        draw.text((x, 30), "都做完了", font=font("bold", 22), fill=BLACK)
+        draw.text((x, 30), f"{sm.done} 个完成", font=font("bold", 22), fill=BLACK)
         sub = f"{len(sm.sessions)} 个会话"
     else:
         draw.text((x, 30), "空闲", font=font("bold", 22), fill=BLACK)
@@ -59,12 +62,12 @@ def _claude_block(draw, sm: claude_watch.Summary | None) -> None:
 
 
 def render_home(now: datetime, todo_list: list[todos.Todo], status: DeviceStatus,
-                claude: claude_watch.Summary | None = None) -> Image.Image:
+                codex: codex_watch.Summary | None = None) -> Image.Image:
     img, draw = new_canvas()
     draw_clock(img, clock.fmt_hm(now))
     if not clock.use_24h():
         draw.text((CLOCK_RECT[0] + CLOCK_RECT[2] - 34, 62), clock.ampm(now), font=font("regular", 16), fill=BLACK)
-    _claude_block(draw, claude)
+    _codex_block(draw, codex)
 
     # 日期行
     d = now.date()
@@ -75,11 +78,11 @@ def render_home(now: datetime, todo_list: list[todos.Todo], status: DeviceStatus
         draw_battery(draw, W - 10 - bw, 97, status, BLACK)
     draw.line((10, 122, W - 10, 122), fill=BLACK)
 
-    # 今日安排：等你确认的 Claude Code 会话 → 今天的提醒和待办
+    # 今日安排：等你确认的 Codex 会话 → 今天的提醒和待办
     rows: list[tuple[str, str, bool]] = []  # (左侧标签, 内容, 标签反白)
-    cl = claude_line(claude) if claude is not None else None
+    cl = codex_line(codex) if codex is not None else None
     if cl:
-        rows.append(("Claude", cl[0], cl[1]))
+        rows.append(("Codex", cl[0], cl[1]))
     for td in todo_list:
         label = "过期" if td.overdue() else (clock.fmt_hm(td.due_dt()) if td.due_time and td.due_dt() else "今天")
         rows.append((label, td.title, td.overdue()))

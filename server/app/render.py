@@ -98,7 +98,7 @@ class VoiceView:
     reply: str = ""
     changes: list[str] = field(default_factory=list)
     error: bool = False
-    kind: str = "voice"  # voice / claude（Claude Code 提醒：显示 Claude 页）
+    kind: str = "voice"  # voice / codex（Codex 提醒：显示 Codex 页）
 
 
 def new_canvas() -> tuple[Image.Image, ImageDraw.ImageDraw]:

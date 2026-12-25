@@ -1,7 +1,7 @@
 # NOTE4 移动工作助手（开发说明）
 
 工作版和移动版共用一个项目，公开仓库 yunyi-zhao/note4-mobile 和 yunyi-zhao/note4-work 同步发布同一份代码和安装包。
-保留移动版的双系统共享数据、静音、工作计划、提醒、备忘和 Claude Code 状态。语音只作输入，指令只用 DeepSeek Flash 1214。
+保留移动版的双系统共享数据、静音、工作计划、提醒、备忘和 Codex 状态。语音只作输入，指令只用 DeepSeek Flash 1214。
 家用后端和家用设备独立运行。不要导入家用库，也不要在开发机安装程序、修改家用钩子或推送固件。
 
 ## 结构
@@ -22,25 +22,25 @@
 - 配对密钥（`device_token`）和 mDNS 名（`note4m-xxxxxx`，第一次用时随机起，`netinfo.mdns_host`）都在共用的数据库里，
   所以设备配对一次，两个系统都认。
 - 地址类设置按系统分开存：`db.get_os_setting` / `set_os_setting`（`public_host@nt` / `@posix`）。
-- 后端启动时删掉这次开机以前的 Claude Code 会话（`claude_watch.forget_before_boot`）：换系统后不显示另一个系统的会话。
+- 后端启动时删掉这次开机以前的 Codex 会话（`codex_watch.forget_before_boot`）：换系统后不显示另一个系统的会话。
 - 设备用的中文字库（`fontpack.py`，电脑不在线时设备画提醒页、看缓存页面用）文件名不看字体文件（`_font_key`），
   两个系统共用一份，换系统时设备不重新下载。
 - 时区默认跟随电脑（`clock.system_tz`：Windows 读注册表映射成 IANA 名，Ubuntu 读 /etc/timezone）。
 - 设备完全不出声（办公室用，2026-12-14 用户要求）：固件 `fridge_config.h` 的 `FRIDGE_SPEAKER 0` 让 `Voice::Beep` /
   `PlayAsync` 什么都不做——提醒到点只亮屏、闪指示灯，按住圆键说话时没有“嘀”（指示灯亮着就是在听）。后端也不给任何音频：
-  `/config` 的 `"offline"` 恒为 null（设备会删掉以前存的离线包和 key），语音回复和 Claude Code 提醒都是 `"audio": null`，
+  `/config` 的 `"offline"` 恒为 null（设备会删掉以前存的离线包和 key），语音回复和 Codex 提醒都是 `"audio": null`，
   提醒没有语音。屏幕和网页上的文字说“提醒”不说“响铃”。固件里朗读 / 离线的代码还在，只是用不到。
 - Windows 安装时关快速启动（HKLM `HiberbootEnabled=0`，和防火墙一起要一次管理员确认）；Ubuntu `install.sh` 把 NTFS 分区写进
   `/etc/fstab`（先问、先备份；测试时用 `NOTE4_FSTAB` / `NOTE4_MNT_ROOT` 换成临时位置）。
 
 ## 规矩
 
-- 测试只用 mock：`server\.venv\Scripts\python -m pytest`（在 `server/` 里运行）。没有用户同意不调用真实的 Claude / DeepSeek API。
+- 测试只用 mock：`server\.venv\Scripts\python -m pytest`（在 `server/` 里运行）。没有用户同意不调用真实的 DeepSeek API。
 - 刷机（`flash` / `erase-flash` / `write_flash`）和无线推送固件之前必须先征得用户同意。注意：后端启动时会把
   `server/bundled_firmware` 里更新的固件自动推给**配对着它的**设备，所以在开发电脑上用真设备配对测试前也要先问。
 - `idf.py` 只在 PowerShell 里跑（用 `tools\build_firmware.ps1`，它会去掉 Git Bash 的 MSYSTEM 等变量）。
-- 不要在开发电脑上真装（会换掉这台电脑的 Claude Code 钩子、改快速启动）。测 Windows 安装程序：exe `/T:<目录> /C` 解压，
-  设 `CLAUDE_CONFIG_DIR=<临时目录>`，`setup.ps1 -Dest <临时> -Data <临时> -Port 8792 -KeepFastStartup -NoFirewall
+- 不要在开发电脑上真装（会换掉这台电脑的 Codex 钩子、改快速启动）。测 Windows 安装程序：exe `/T:<目录> /C` 解压，
+  设 `CODEX_HOME=<临时目录>、CLAUDE_CONFIG_DIR=<另一个临时目录>`，`setup.ps1 -Dest <临时> -Data <临时> -Port 8792 -KeepFastStartup -NoFirewall
   -NoAutostart -NoRegister -NoBrowser`，再 `uninstall.ps1 -RemoveData -Quiet`。测 Ubuntu：在 WSL 里假 HOME + 假的
   lsblk / findmnt / sudo / systemctl（2026-12-14 这样测过一整圈）。
 - 两个公开仓库的 main 保留各自历史，发布时 Git 树、版本标签和安装包 SHA-256 必须一致。只构建一次安装包。
@@ -60,7 +60,7 @@
   时钟字模包检查在屏幕内；字库包的长度检查不能溢出；请求路径必须以 `/` 开头、没有控制字符；离线包一律不装（会删掉旧的）；
   配网热点密码每次开机随机生成。
 - **后端**（`app/security.py`）：Host 白名单（IP、localhost、本机 mDNS 名、对外地址）防 DNS 重绑定；非 GET 请求要同源
-  （`Origin` / `Sec-Fetch-Site`），不带这两个头的（curl 钩子）放行；带 `Forwarded` / `X-Forwarded-*` / `Via` 的不算本机，
+  （`Origin` / `Sec-Fetch-Site`），不带这两个头的（本地 Python 钩子）放行；带 `Forwarded` / `X-Forwarded-*` / `Via` 的不算本机，
   uvicorn `proxy_headers=False`。手机用的 `web_token` 和设备的 `device_token` 分开，设置页可以换 `web_token`，
   网页上不显示设备令牌，日志里的 `?t=` 打码。模板里不要把数据拼进 `onclick` 之类的内联脚本（用 `data-*`）。
   设备 id 只收 `[A-Za-z0-9_-]{1,32}`。请求体用 `security.read_capped` 限大小。测试在 `tests/test_security.py`。

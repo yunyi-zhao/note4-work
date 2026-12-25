@@ -329,7 +329,7 @@ bool FridgeApp::FetchConfig(bool interactive, int timeout_ms, bool rediscover) {
         return cJSON_IsNumber(v) ? v->valueint : fallback;
     };
     g_rtc.sleep_s = std::max(60, num("sleep_seconds", g_rtc.sleep_s));
-    g_rtc.poll_s = std::max(10, num("poll_seconds", g_rtc.poll_s));  // 有 Claude Code 在干活时后端给 15 秒
+    g_rtc.poll_s = std::max(10, num("poll_seconds", g_rtc.poll_s));  // 有 Codex 在干活时后端给 15 秒
     g_rtc.clock_minutes = num("clock_minutes", g_rtc.clock_minutes);
     const int repeat = num("alarm_repeat_s", g_rtc.repeat_s);
     g_rtc.repeat_s = repeat <= 0 ? 0 : std::max(60, repeat);
@@ -577,7 +577,7 @@ void FridgeApp::CacheFrame(const uint8_t* frame, bool has_clock, const std::stri
     store::FrameInfo old;
     if (store::PeekFrame(g_rtc.screen, &old) && LocalDay(old.saved_at) == LocalDay(now)) {
         if (hash == old.hash) return;
-        // 首页（时钟每次都不一样）和 Claude 页（一直在变）一小时存一次，其他页内容变了最多十分钟存一次
+        // 首页（时钟每次都不一样）和 Codex 页（一直在变）一小时存一次，其他页内容变了最多十分钟存一次
         const int64_t every = (has_clock || sticky_) ? kFrameCacheEveryS : kFrameCacheMinS;
         if (now - old.saved_at < every) return;
     }
@@ -1587,7 +1587,7 @@ void FridgeApp::PollTask() {
     }
     if (status.empty() || status == "running") return;
     ESP_LOGI(kTag, "research task %s: %s", task_id_.c_str(), status.c_str());
-    idle_target_ = task_id_.rfind("cc-", 0) == 0 ? screen : 0;  // Claude 提醒看完后停在 Claude 页
+    idle_target_ = task_id_.rfind("cc-", 0) == 0 ? screen : 0;  // Codex 提醒看完后停在 Codex 页
     task_id_.clear();
     busy_ = true;
     return_screen_ = screen;
@@ -1734,7 +1734,7 @@ void FridgeApp::Interactive() {
         if (Speaking()) continue;
         const int64_t idle = now - last_activity_ms_;
         if (!task_id_.empty()) continue;  // 在等联网查询的结果：不回首页、不睡
-        const bool stay = sticky_ && view_ == View::kScreen;  // 停在 Claude 页这种页面：不回首页
+        const bool stay = sticky_ && view_ == View::kScreen;  // 停在 Codex 页这种页面：不回首页
         const bool away = g_rtc.screen != idle_target_ || view_ != View::kScreen;
         if (idle > FRIDGE_IDLE_HOME_MS && !stay && away && net_.Connected()) {
             GoToScreen(idle_target_);

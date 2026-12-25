@@ -1,4 +1,4 @@
-"""工作版：profile、工作计划页、首页、提示词、USB 配对、Claude Code 钩子安装、安装包里带的固件。"""
+"""工作版：profile、工作计划页、首页、提示词、USB 配对、Codex 钩子安装、安装包里带的固件。"""
 
 import json
 import re
@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta
 
 import pytest
 
-from app import (assistant, claude_watch, clock, db, hooks_setup, netinfo, ota, pages, pairing, render, screens,
+from app import (assistant, codex_watch, clock, db, hooks_setup, netinfo, ota, pages, pairing, render, screens,
                  todos)
 from tests.test_ota import fake_bin
 
@@ -34,12 +34,12 @@ def test_profile_is_always_work(monkeypatch):
     assert db.profile() == "work"  # 不经过 run_server.py 直接起后端也是 work
     db.set_setting("profile", "home")
     assert db.profile() == "work"
-    assert db.get_setting("pages") == "home,claude,plan,todos,memos"  # 只有提醒、备忘、Claude Code 这几页
+    assert db.get_setting("pages") == "home,codex,plan,todos,memos"  # 只有提醒、备忘、Codex 这几页
 
 
 def test_work_profile_from_env_is_remembered(work, monkeypatch):
     assert db.profile() == "work"
-    assert pages.enabled_pages() == ["home", "claude", "plan", "todos", "memos"]
+    assert pages.enabled_pages() == ["home", "codex", "plan", "todos", "memos"]
     monkeypatch.delenv("FRIDGE_PROFILE")
     db.apply_profile_env()  # 没有环境变量时不改
     assert db.profile() == "work"
@@ -102,22 +102,22 @@ def test_plan_and_work_home_render(work, monkeypatch):
     todos.add("站会", day.isoformat(), "09:30", repeat="daily")
     todos.add("和导师开会", day.isoformat(), "14:00", remind=True)
     todos.add("交周报", (day + timedelta(days=1)).isoformat(), "17:00")
-    claude_watch.handle({"session_id": "s1", "cwd": "/home/me/paper"}, "UserPromptSubmit")
+    codex_watch.handle({"session_id": "s1", "cwd": "/home/me/paper"}, "UserPromptSubmit")
     st = render.DeviceStatus(battery=80)
     img = screens.render_plan(todos.agenda(day, 7), now, st)
     assert img.size == (render.W, render.H)
     names = [s.page for s in pages.screen_list()]
-    assert names[:3] == ["home", "claude", "plan"]
+    assert names[:3] == ["home", "codex", "plan"]
     r = pages.render_screen(names.index("plan"), st)
     assert r.page == "plan"
     home = pages.render_screen(0, st)
     assert home.clock_rect is not None
-    assert claude_watch.summary().working == 1
-    assert screens.claude_line(claude_watch.summary()) is None  # 在干活的只在右上角显示个数
-    claude_watch.handle({"session_id": "s1", "message": "要你批准"}, "Notification")
-    line = screens.claude_line(claude_watch.summary())
+    assert codex_watch.summary().working == 1
+    assert screens.codex_line(codex_watch.summary()) is None  # 在干活的只在右上角显示个数
+    codex_watch.handle({"session_id": "s1", "message": "要你批准"}, "PermissionRequest")
+    line = screens.codex_line(codex_watch.summary())
     assert line and line[1] and "paper 在等你确认" == line[0]
-    img = screens.render_home(now, todos.today_items(day), st, claude_watch.summary())
+    img = screens.render_home(now, todos.today_items(day), st, codex_watch.summary())
     assert img.size == (render.W, render.H)
     empty = screens.render_home(now, [], st, None)
     assert empty.size == (render.W, render.H)
@@ -125,19 +125,19 @@ def test_plan_and_work_home_render(work, monkeypatch):
 
 # ---------------------------------------------------------------- 提示词
 
-def test_prompt_only_covers_reminders_memos_and_claude(work):
+def test_prompt_only_covers_reminders_memos_and_codex(work):
     p = assistant.system_prompt()
-    assert "工作提醒" in p and "备忘录（memos）" in p and "Claude Code 的情况" in p
-    for gone in ("冰箱", "天气地点", "倒计时", "escalate", "claude_task", "朗读"):
+    assert "工作提醒" in p and "备忘录（memos）" in p and "Codex 的情况" in p
+    for gone in ("冰箱", "天气地点", "倒计时", "escalate", "codex_task", "朗读"):
         assert gone not in p.replace("不朗读", "")
     fields = set(assistant.AssistantResult.model_fields)
     assert fields == {"todos", "memos", "show", "reply"}
-    claude_watch.handle({"session_id": "s1", "cwd": "/home/me/paper"}, "UserPromptSubmit")
-    ctx = assistant.build_context("Claude 做完了吗")
+    codex_watch.handle({"session_id": "s1", "cwd": "/home/me/paper"}, "UserPromptSubmit")
+    ctx = assistant.build_context("Codex 做完了吗")
     assert "paper（在干活）" in ctx and "冰箱" not in ctx and "天气" not in ctx
 
 
-# ---------------------------------------------------------------- Claude Code 钩子安装
+# ---------------------------------------------------------------- Codex 钩子安装
 
 def test_hooks_install_keeps_other_settings_and_is_idempotent(tmp_path):
     path = tmp_path / "settings.json"
@@ -149,7 +149,9 @@ def test_hooks_install_keeps_other_settings_and_is_idempotent(tmp_path):
     hooks_setup.install(8790, path)  # 再装一次：换端口，不重复
     data = json.loads(path.read_text(encoding="utf-8"))
     assert data["model"] == "opus"
-    assert data["hooks"]["PreToolUse"] == [{"matcher": "Bash", "hooks": [other]}]
+    before, ours = data["hooks"]["PreToolUse"]
+    assert before == {"matcher": "Bash", "hooks": [other]}
+    assert hooks_setup.TAG in ours["hooks"][0]["command"]
     stop = [h for g in data["hooks"]["Stop"] for h in g["hooks"]]
     assert other in stop and len(stop) == 2
     ours = [h for h in stop if h != other][0]
@@ -169,31 +171,20 @@ def test_hooks_install_refuses_broken_json(tmp_path):
     assert path.read_text(encoding="utf-8") == "{ not json"
 
 
-def test_hook_command_without_curl_uses_python_script():
-    cmd = hooks_setup.hook_command("Stop", 8780, curl="", python="/home/u/w/.venv/bin/python")
-    assert cmd.startswith('"/home/u/w/.venv/bin/python" "') and "hook_post.py\" Stop 8780 note4-mobile || true" in cmd
-    assert "app=note4-mobile" in hooks_setup.hook_command("Stop", 8780, curl="/usr/bin/curl")
+def test_hook_uses_quoted_python_and_no_shell_input():
+    cmd = hooks_setup.hook_command("Stop", 8780, python="/home/me/My Apps/python", windows=False)
+    assert cmd.startswith("'/home/me/My Apps/python' -I -B -S ") and cmd.endswith("Stop 8780 " + hooks_setup.TAG)
+    win = hooks_setup.hook_command("Stop", 8780, python="C:/My Apps/It's/python.exe", windows=True)
+    assert win.startswith("& 'C:/My Apps/It''s/python.exe'") and "hook_post.py" in win
 
 
 def test_hooks_of_the_home_edition_are_left_alone(tmp_path):
-    """同一台电脑上还装着墨水屏助手（端口 8780，钩子也 POST 到 /api/claude/hook）：装、卸这边都不能动它的。
-    第一版（没带标记、端口 8781）写的钩子升级时换掉，不重复。"""
-    home_curl = {"type": "command", "async": True, "timeout": 5, "command":
-                 'curl -s -m 3 -o /dev/null -H "Content-Type: application/json" --data-binary @- '
-                 '"http://127.0.0.1:8780/api/claude/hook?event=Stop" || true'}
-    home_py = {"type": "command", "command": '"C:/p/python.exe" "C:/fridge/server/hook_post.py" Stop 8780 || true'}
-    legacy = {"type": "command", "command": 'curl -s -m 3 -o /dev/null -H "Content-Type: application/json" '
-              '--data-binary @- "http://127.0.0.1:8781/api/claude/hook?event=Stop" || true'}
-    path = tmp_path / "settings.json"
-    path.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [home_curl, home_py]}, {"hooks": [legacy]}]}}),
-                    encoding="utf-8")
+    path = tmp_path / "hooks.json"
+    home = {"type": "command", "command": "'C:/home/hook_post.py' Stop 8780 note4-home"}
+    path.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [home]}]}}), encoding="utf-8")
     hooks_setup.install(8781, path)
-    stop = [h for g in json.loads(path.read_text(encoding="utf-8"))["hooks"]["Stop"] for h in g["hooks"]]
-    assert home_curl in stop and home_py in stop and legacy not in stop
-    assert sum("note4-mobile" in h["command"] for h in stop) == 1
     assert hooks_setup.uninstall(path) == len(hooks_setup.EVENTS)
-    data = json.loads(path.read_text(encoding="utf-8"))
-    assert data["hooks"] == {"Stop": [{"hooks": [home_curl, home_py]}]}
+    assert json.loads(path.read_text(encoding="utf-8")) == {"hooks": {"Stop": [{"hooks": [home]}]}}
 
 
 # ---------------------------------------------------------------- USB 配对

@@ -11,7 +11,7 @@
 #   2. 数据文件夹：和 Windows 共用一个（一般在 Windows 的 NTFS 分区上）。分区还没写进 /etc/fstab 的话，
 #      问过你以后写进去，开机自动挂载（后端登录后就要用）——这一步要 sudo
 #   3. 没有中文字体就装 fonts-noto-cjk；把你加进 dialout 组（USB 配对要读写串口）——也要 sudo
-#   4. 往 ~/.claude/settings.json 加 Claude Code 状态钩子（只加我们那几条，原文件先备份）
+#   4. 往 ~/.codex/hooks.json 加 Codex 状态钩子（只加我们那几条，原文件先备份）
 #   5. 注册成 systemd 用户服务 note4-mobile（登录后自动运行）并启动，打开网页
 set -euo pipefail
 
@@ -235,7 +235,7 @@ else
     warn "没加成：配对前请运行 sudo usermod -aG dialout $USER 然后重新登录"
 fi
 
-step "Claude Code 状态钩子"
+step "Codex 状态钩子"
 (cd "$SERVER" && "$PY" -m app.hooks_setup install --port "$PORT")
 
 # ---------------------------------------------------------------- 自动运行
@@ -275,6 +275,7 @@ printf '\033[32m后端在运行：http://127.0.0.1:%s\033[0m\n' "$PORT"
 if command -v ufw >/dev/null 2>&1 && sudo -n ufw status 2>/dev/null | grep -q "Status: active"; then
     echo "ufw 防火墙开着：sudo ufw allow from 192.168.0.0/16 to any port $PORT proto tcp（按你的局域网网段改）"
 fi
+echo "请在本系统的 Codex CLI 输入 /hooks，核对并信任标有 note4-mobile 的 8 条钩子，重新打开会话。"
 echo "接下来：网页“设置”里填 DeepSeek API key（语音与指令共用，和 Windows 共用一份数据的话已经填过了）。"
 echo "设备在 Windows 里配对过就不用再配；还没配过的话，用 USB 线插上设备，在“配对设备”页点配对。"
 command -v xdg-open >/dev/null 2>&1 && xdg-open "http://127.0.0.1:$PORT/" >/dev/null 2>&1 || true

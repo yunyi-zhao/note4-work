@@ -20,7 +20,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 
-from . import claude_watch, db, device_api, fontpack, netinfo, ota, product, security, web
+from . import codex_watch, db, device_api, fontpack, netinfo, ota, product, security, web
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("uvicorn.access").addFilter(security.RedactToken())
@@ -42,11 +42,11 @@ async def lifespan(app: FastAPI):
             log.info("published bundled firmware %s", img.version)
     except (OSError, ValueError) as exc:
         log.warning("bundled firmware not published: %s", exc)
-    claude_watch.forget_before_boot()  # 重启过（可能换了系统）：上次开机时的 Claude Code 会话都不在了
+    codex_watch.forget_before_boot()  # 重启过（可能换了系统）：上次开机时的 Codex 会话都不在了
     if os.environ.get("FRIDGE_NO_MDNS") != "1":
         netinfo.start_mdns(PORT)
     if os.environ.get("FRIDGE_NO_BACKGROUND") != "1":
-        claude_watch.start_checker()  # Claude Code 做完 / 等你确认时给设备发提醒
+        codex_watch.start_checker()  # Codex 做完 / 等你确认时给设备发提醒
         fontpack.font_pack(wait=False)  # 设备离线时用的中文字库：第一次要画几秒，提前在后台画好
     log.info("profile: %s, mDNS name: %s.local", db.profile(), netinfo.mdns_host())
     log.info("web (this PC):  http://127.0.0.1:%d", PORT)

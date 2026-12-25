@@ -44,18 +44,18 @@ def test_cross_site_writes_are_refused(client):
 
 def test_hook_refuses_browser_posts(client):
     """网页里的 fetch(no-cors, text/plain) 也能 POST：带着别的网站的 Origin，不收（假会话会让设备亮屏）。"""
-    body = '{"session_id": "evil", "hook_event_name": "Notification", "message": "x"}'
-    r = client.post("/api/claude/hook?event=Notification", content=body,
+    body = '{"session_id": "evil", "hook_event_name": "PermissionRequest", "message": "x"}'
+    r = client.post("/api/codex/hook?event=PermissionRequest", content=body,
                     headers={"Origin": "http://evil.example", "Content-Type": "text/plain"})
     assert r.status_code == 403
-    assert client.post("/api/claude/hook?event=Stop", json={"session_id": "ok"}).status_code == 204
+    assert client.post("/api/codex/hook?event=Stop", json={"session_id": "ok"}).status_code == 204
 
 
 def test_forwarded_requests_are_not_local(client):
     """经过本机上的反向代理 / 隧道进来的请求，看起来也来自 127.0.0.1：不能当成本机。"""
     for h in ({"X-Forwarded-For": "203.0.113.9"}, {"Forwarded": "for=203.0.113.9"}, {"Via": "1.1 proxy"}):
         assert client.get("/settings", headers=h).status_code == 401, h
-        assert client.post("/api/claude/hook", json={}, headers=h).status_code == 401, h
+        assert client.post("/api/codex/hook", json={}, headers=h).status_code == 401, h
     assert client.get("/settings").status_code == 200
 
 
@@ -102,7 +102,7 @@ def test_request_bodies_are_capped(client, device_headers, monkeypatch):
     monkeypatch.setattr(device_api, "VOICE_MAX_BYTES", 1000)
     assert client.post("/api/device/voice", content=b"x" * 2000, headers=device_headers).status_code == 413
     monkeypatch.setattr(web, "HOOK_MAX_BYTES", 1000)
-    assert client.post("/api/claude/hook", content=b"x" * 2000).status_code == 413
+    assert client.post("/api/codex/hook", content=b"x" * 2000).status_code == 413
 
 
 def test_access_log_hides_the_token():

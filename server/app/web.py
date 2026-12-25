@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 
-from . import (ai_models, alarms, claude_watch, clock, db, deepseek, llm, memos, netinfo, ota, pages, pairing, product, render,
+from . import (ai_models, alarms, codex_screen, codex_watch, clock, db, deepseek, llm, memos, netinfo, ota, pages, pairing, product, render,
                screens, security, todos, voice)
 from .device_api import render_frame
 
@@ -25,7 +25,7 @@ templates.env.globals.update(PAGE_NAMES=pages.PAGE_NAMES, REPEATS=todos.REPEATS)
 templates.env.filters["localtime"] = lambda t: datetime.fromtimestamp(float(t), clock.tz()).strftime("%m-%d %H:%M")
 
 OS_LABEL = "Windows" if os.name == "nt" else "Ubuntu"  # 对外地址两个系统各存各的
-HOOK_MAX_BYTES = 16 * 1024 * 1024  # Claude Code 钩子发来的 JSON（PostToolUse 带着工具输出，可能不小）
+HOOK_MAX_BYTES = 16 * 1024  # 只接收会话元数据
 
 
 def _mask(v: str) -> str:
@@ -54,10 +54,11 @@ def _device_id() -> str:
 @router.get("/", response_class=HTMLResponse)
 def index(request: Request) -> HTMLResponse:
     on = clock.today()
+    codex = codex_watch.summary()
     return _page(
-        request, "index.html", "home",
+        request, "index.html", "home", codex=codex, codex_label=codex_screen.MOOD_TEXT[codex.mood],
         today_todos=todos.today_items(on), upcoming=alarms.upcoming(limit=5),
-        claude_sessions=claude_watch.sessions(), events=db.recent_events(15), devices=db.list_devices(),
+        events=db.recent_events(15), devices=db.list_devices(),
         mobile_firmware=ota.mobile_firmware,
         screen_list=pages.screen_list(), device_id=_device_id(), fmt_hm=clock.fmt_hm,
     )
@@ -245,11 +246,27 @@ async def test_ai() -> RedirectResponse:
     return _redirect("/settings", msg)
 
 
-@router.post("/api/claude/hook")
-async def claude_hook(request: Request, event: str | None = Query(None)) -> Response:
-    """Claude Code 钩子（~/.claude/settings.json 里后台运行的 curl）发来的事件。只收本机的；返回空内容
-    （万一以后换成 HTTP 钩子：UserPromptSubmit、SessionStart 的返回内容会被塞进 Claude 的上下文）。"""
-    if not security.is_loopback(request):
+@router.get("/preview/codex.gif")
+def codex_animation(mood: str) -> Response:
+    if mood not in codex_screen.MOOD_TEXT:
+        raise HTTPException(status_code=404)
+    return Response(codex_screen.web_animation(mood), media_type="image/gif",
+                    headers={"Cache-Control": "private, max-age=60"})
+
+
+@router.get("/preview/codex-status", response_class=HTMLResponse)
+def codex_status(request: Request) -> HTMLResponse:
+    summary = codex_watch.summary()
+    return templates.TemplateResponse(request, "codex.html",
+                                      {"codex": summary, "codex_label": codex_screen.MOOD_TEXT[summary.mood]},
+                                      headers={"Cache-Control": "no-store"})
+
+
+@router.post("/api/codex/hook")
+async def codex_hook(request: Request, event: str | None = Query(None)) -> Response:
+    """本机命令钩子只上报会话元数据。拒绝浏览器和代理转发。"""
+    if (not security.is_loopback(request) or "origin" in request.headers
+            or "sec-fetch-site" in request.headers):
         raise HTTPException(status_code=403)
     body = await security.read_capped(request, HOOK_MAX_BYTES)
     try:  # 编码坏了的字节（比如命令行转过码的路径）不要让整条事件作废
@@ -257,7 +274,7 @@ async def claude_hook(request: Request, event: str | None = Query(None)) -> Resp
     except ValueError:
         payload = {}
     if isinstance(payload, dict):
-        await run_in_threadpool(claude_watch.handle, payload, event)
+        await run_in_threadpool(codex_watch.handle, payload, event)
     return Response(status_code=204)
 
 

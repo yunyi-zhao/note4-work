@@ -1,4 +1,4 @@
-"""SQLite 存储：待办、备忘、事件日志、设备状态、Claude Code 会话和设置（含 API key）。
+"""SQLite 存储：待办、备忘、事件日志、设备状态、Codex 会话和设置（含 API key）。
 
 数据库默认在 server/data/fridge.db，可用环境变量 FRIDGE_DB 改到别处。
 每次调用开一个短连接；SQLite 在这个规模下足够快，也避免跨线程共享连接。
@@ -95,7 +95,7 @@ CREATE TABLE IF NOT EXISTS kv_cache (
     data TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS claude_sessions (   -- 这台电脑上的 Claude Code 会话（见 claude_watch.py）
+CREATE TABLE IF NOT EXISTS codex_sessions (   -- 这台电脑上的 Codex 会话（见 codex_watch.py）
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,
     state TEXT NOT NULL,                -- working / waiting / done / idle
@@ -105,10 +105,11 @@ CREATE TABLE IF NOT EXISTS claude_sessions (   -- 这台电脑上的 Claude Code
     state_since REAL NOT NULL,
     updated_at REAL NOT NULL,           -- 最后一个事件
     notified INTEGER NOT NULL DEFAULT 0, -- 这次“等你确认”已经提醒过
+    turn_id TEXT NOT NULL DEFAULT '',
     by_user INTEGER NOT NULL DEFAULT 0   -- 这一轮是你发消息开始的（会话自己醒过来干的做完了不报）
 );
 
-CREATE TABLE IF NOT EXISTS notices (   -- 推给设备的 Claude Code 提醒：设备取走后亮屏显示 Claude 页（不出声）
+CREATE TABLE IF NOT EXISTS notices (   -- 推给设备的 Codex 提醒：设备取走后亮屏显示 Codex 页（不出声）
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
     text TEXT NOT NULL,
@@ -123,7 +124,6 @@ CREATE TABLE IF NOT EXISTS notices (   -- 推给设备的 Claude Code 提醒：�
 MIGRATIONS = (
     "ALTER TABLE devices ADD COLUMN ssid TEXT",
     "ALTER TABLE todos ADD COLUMN last_done TEXT",  # 重复待办最近完成的是哪一次（日期），见 todos.complete
-    "ALTER TABLE claude_sessions ADD COLUMN by_user INTEGER NOT NULL DEFAULT 0",  # 见 claude_watch.check
 )
 
 
@@ -172,7 +172,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "public_host": "",                  # 设备 / 手机访问用的地址，留空则自动用本机局域网 IP
     "timezone": "",                     # 留空 = 跟随这台电脑的时区
     "time_format": "24",                # 24 / 12
-    "pages": "home,claude,plan,todos,memos",
+    "pages": "home,codex,plan,todos,memos",
     "clock_minutes": "1",               # 首页时钟多久走一次（分钟）；0 = 不走时
     "snooze_minutes": "10",
     "alarm_repeat_minutes": "5",        # 提醒没人按键确认：每隔几分钟再响一次；0 = 只响一次
@@ -193,6 +193,9 @@ def get_setting(key: str) -> str:
     with connect() as conn:
         row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
     if row is not None:
+        if key == "pages":
+            # 沿用旧屏的顺序、隐藏状态，避免升级后丢掉监控页。
+            return ",".join("codex" if p.strip() == "claude" else p.strip() for p in row["value"].split(","))
         return row["value"]
     if key == "device_token":
         return ensure_device_token()

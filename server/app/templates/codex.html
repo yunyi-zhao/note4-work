@@ -1,0 +1,21 @@
+<div class="card" id="codex">
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+    <h2 style="margin:0">Codex 会话</h2>
+    <span class="tag{% if codex.waiting %} d-urgent{% elif codex.working %} d-soon{% endif %}">{{ codex_label }}</span>
+  </div>
+  <div style="display:flex;align-items:center;gap:14px;margin-top:12px">
+    <img alt="" width="96" height="84" style="flex:none" src="/preview/codex.gif?mood={{ codex.mood }}">
+    {% if codex.sessions %}
+    <table style="margin:0;table-layout:fixed;width:100%">
+      {% for c in codex.sessions %}
+      <tr><td style="overflow-wrap:anywhere">{{ c.project }}</td>
+      <td style="width:5.4em;text-align:right">
+        {% if c.stale %}无响应{% elif c.state == 'waiting' %}<strong>等待批准</strong>{% elif c.state == 'working' %}执行中{% elif c.state == 'done' %}已完成{% elif c.state == 'interrupted' %}已中断{% else %}空闲{% endif %}
+      </td></tr>
+      {% endfor %}
+    </table>
+    {% else %}
+    <p class="muted" style="margin:0">还没有收到会话事件。在电脑上打开 Codex，输入 <code>/hooks</code> 核对并信任 NOTE4 钩子，然后发送消息。</p>
+    {% endif %}
+  </div>
+</div>

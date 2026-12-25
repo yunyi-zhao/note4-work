@@ -10,11 +10,11 @@ from dataclasses import dataclass, field
 
 from PIL import Image
 
-from . import claude_screen, claude_watch, clock, db, memos, screens, todos
+from . import codex_screen, codex_watch, clock, db, memos, screens, todos
 from .render import CLOCK_RECT, DeviceStatus
 
-PAGE_NAMES = {"home": "首页", "claude": "Claude Code", "plan": "工作计划", "todos": "待办", "memos": "备忘录"}
-STICKY_PAGES = {"claude"}  # 停在这页时设备不自动回首页（放在那里看 Claude 干没干完）
+PAGE_NAMES = {"home": "首页", "codex": "Codex 会话", "plan": "工作计划", "todos": "待办", "memos": "备忘录"}
+STICKY_PAGES = {"codex"}  # 停在这页时设备不自动回首页（放在那里看 Codex 干没干完）
 
 
 def enabled_pages() -> list[str]:
@@ -72,7 +72,7 @@ def render_screen(index: int, status: DeviceStatus) -> Rendered:
     on = clock.today()
     clock_rect = None
     if s.page == "home":
-        img = screens.render_home(clock.now(), todos.today_items(on), status, claude=claude_watch.summary())
+        img = screens.render_home(clock.now(), todos.today_items(on), status, codex=codex_watch.summary())
         clock_rect = CLOCK_RECT
     elif s.page == "plan":
         img = screens.render_plan(todos.agenda(on, 7), clock.now(), status)
@@ -80,14 +80,14 @@ def render_screen(index: int, status: DeviceStatus) -> Rendered:
         img = screens.render_todos(todos.list_open(), s.sub, status)
     elif s.page == "memos":
         img = screens.render_memos(memos.list_memos(), s.sub, status)
-    else:  # claude
-        sm = claude_watch.summary()
-        img = claude_screen.render_claude(sm, status)
+    else:  # codex
+        sm = codex_watch.summary()
+        img = codex_screen.render_codex(sm, status)
         extra = {"X-Sticky": "1"}
-        spec = claude_screen.anim_spec(sm.mood)
+        spec = codex_screen.anim_spec(sm.mood)
         if spec:
-            x, y, w, h = claude_screen.SPRITE_RECT
+            x, y, w, h = codex_screen.SPRITE_RECT
             extra["X-Anim"] = f"{x},{y},{w},{h},{spec[0]},{spec[1]}"
-            extra["X-Anim-Hash"] = claude_screen.anim_hash(sm.mood)
+            extra["X-Anim-Hash"] = codex_screen.anim_hash(sm.mood)
         return Rendered(img, index, len(lst), s.page, None, extra)
     return Rendered(img, index, len(lst), s.page, clock_rect)

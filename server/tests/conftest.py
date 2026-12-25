@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ["FRIDGE_NO_MDNS"] = "1"
-os.environ["FRIDGE_NO_BACKGROUND"] = "1"  # 测试里不开后台线程（Claude Code 提醒、画字库）
+os.environ["FRIDGE_NO_BACKGROUND"] = "1"  # 测试里不开后台线程（Codex 提醒、画字库）
 
 
 @pytest.fixture(autouse=True)

@@ -46,7 +46,7 @@ function Default-DataDir {
     return "$($env:SystemDrive)\NOTE4Mobile"
 }
 
-Write-Host "$AppName：监控这台电脑上的 Claude Code，加上工作计划、提醒和备忘录。Windows 和 Ubuntu 共用一份数据。" -ForegroundColor Green
+Write-Host "$AppName：监控这台电脑上的 Codex，加上工作计划、提醒和备忘录。Windows 和 Ubuntu 共用一份数据。" -ForegroundColor Green
 Write-Host "程序装到 $Dest"
 if (-not (Test-Path $payload)) { Fail "找不到 payload.zip" }
 
@@ -139,7 +139,7 @@ if ($ImportWork) {
 @{ data = $Data; port = $Port; version = $version } | ConvertTo-Json | Set-Content -Path $conf -Encoding UTF8
 
 if (-not $NoHooks) {
-    Step "Claude Code 状态钩子（~\.claude\settings.json，只加我们那几条，原文件先备份）"
+    Step "Codex 状态钩子（~\.codex\hooks.json，只加我们那几条，原文件先备份）"
     Push-Location $server
     try { & $py -s -E -X utf8 -m app.hooks_setup install --port $Port } finally { Pop-Location }
     if ($LASTEXITCODE -ne 0) { Fail "写钩子失败" }
@@ -252,6 +252,7 @@ if (-not $NoStart) {
     if (-not $ok) { Fail "后端没起来，看日志：$Dest\logs\server.log" }
     Write-Host "后端在运行：http://127.0.0.1:$Port" -ForegroundColor Green
     Write-Host ""
+    Write-Host "请先在 Codex CLI 输入 /hooks，核对并信任标有 note4-mobile 的 8 条钩子，重新打开会话。" -ForegroundColor Yellow
     Write-Host "接下来："
     Write-Host "  1. 网页「设置」里填 DeepSeek API key（语音与指令共用，Ubuntu 那边共用，不用再填）。"
     Write-Host "  2. 用 USB 线把设备插到这台电脑上，在「配对设备」页点「配对」。Ubuntu 那边不用再配。"

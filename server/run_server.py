@@ -208,7 +208,7 @@ def main() -> int:
 
     if _port_busy(port):
         # 不当成正常退出：Ubuntu 的 systemd（Restart=on-failure）过一会儿会再试。端口被别的程序占着的话，
-        # Claude Code 钩子的数据会发给那个程序，所以要让人看得见
+        # Codex 钩子的数据会发给那个程序，所以要让人看得见
         print(f"port {port} is already in use - backend already running, or another program holds it", flush=True)
         return EXIT_PORT_BUSY
     import uvicorn

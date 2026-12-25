@@ -1,24 +1,52 @@
-"""Claude Code 钩子：把钩子的输入 JSON 原样 POST 给本机后端（没装 curl 的 Ubuntu 用它代替 curl）。
+"""Codex 命令钩子。只向本机发送识别会话所需的元数据，后端未运行时静默退出。"""
 
-  python hook_post.py <事件名> [端口]
+from __future__ import annotations
 
-只用标准库，3 秒超时，任何错误都安静地退出 0：后端没开时 Claude Code 不报错、不变慢。
-"""
-
+import http.client
+import json
 import sys
-import urllib.request
+from pathlib import PureWindowsPath
+
+EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest",
+          "PostToolUse", "Stop", "Interrupt", "SessionEnd")
+
+
+def metadata(payload: dict, event: str) -> dict | None:
+    if event not in EVENTS or payload.get("hook_event_name", event) != event:
+        return None
+    sid = payload.get("session_id")
+    if not isinstance(sid, str) or not sid or payload.get("agent_id") or payload.get("parent_thread_id"):
+        return None
+    # 只要项目名。server、src 等通用目录再带一级，丢掉盘符和用户目录。
+    path = PureWindowsPath(str(payload.get("cwd") or ""))
+    project = path.name
+    if project.lower() in {"server", "src", "app", "backend", "frontend", "firmware", "web", "client", "api", "main"}:
+        if path.parent.name:
+            project = f"{path.parent.name}/{project}"
+    data = {"hook_event_name": event, "session_id": sid[:100], "project": project[:60],
+            "turn_id": str(payload.get("turn_id") or "")[:100]}
+    if event == "UserPromptSubmit":
+        data["by_user"] = not str(payload.get("prompt") or "").lstrip().startswith(
+            ("<task-notification>", "<scheduled-task>", "<<autonomous-loop", "<automation"))
+    return data
 
 
 def main() -> None:
-    event = sys.argv[1] if len(sys.argv) > 1 else ""
-    port = sys.argv[2] if len(sys.argv) > 2 else "8781"
     try:
-        data = sys.stdin.buffer.read()
-        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/claude/hook?event={event}", data=data,
-                                     headers={"Content-Type": "application/json"}, method="POST")
-        urllib.request.urlopen(req, timeout=3).read()
-    except Exception:  # noqa: BLE001 - 钩子失败不能影响 Claude Code
-        pass
+        event, port, _tag = sys.argv[1:4]
+        data = metadata(json.load(sys.stdin.buffer), event)
+        if data is None:
+            return
+        # 不使用代理、不跟随重定向、不输出任何内容，也不对权限请求作出决定。
+        conn = http.client.HTTPConnection("127.0.0.1", int(port), timeout=0.45)
+        try:
+            conn.request("POST", "/api/codex/hook", json.dumps(data).encode("ascii"),
+                         {"Content-Type": "application/json"})
+            conn.getresponse().close()
+        finally:
+            conn.close()
+    except Exception:
+        return
 
 
 if __name__ == "__main__":

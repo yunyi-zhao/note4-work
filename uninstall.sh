@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# NOTE4 移动工作助手：从 Ubuntu 卸载。停掉并删除 systemd 用户服务、去掉 Claude Code 钩子、删掉程序。
+# NOTE4 移动工作助手：从 Ubuntu 卸载。停掉并删除 systemd 用户服务、去掉 Codex 钩子、删掉程序。
 # 数据在和 Windows 共用的数据文件夹里，默认保留（Windows 那边也在用）：
 #   ./uninstall.sh                  # 删程序，留数据
 #   ./uninstall.sh --remove-data    # 连数据文件夹一起删（Windows 那边的数据也就没了）

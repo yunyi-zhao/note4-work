@@ -154,12 +154,12 @@ private:
     std::atomic<int> audio_fetching_{0};  // 后台取回复语音的任务数
     int64_t released_ms_ = 0;     // 松开圆键的时刻
     bool first_talk_ = true;      // 这次醒来后的第一句话（上报醒来到“嘀”用了多久）
-    // 联网查询（后端交给 Claude Sonnet 在后台查）：醒着等结果，查好了显示并朗读
+    // 旧版联网任务协议，移动助手只显示会话提醒
     std::string task_id_;
     int task_poll_ms_ = 2000;
     int64_t task_next_poll_ms_ = 0;
     int64_t task_deadline_ms_ = 0;
-    // 页面小动画（Claude 页的小人）：后端在帧头 X-Anim 里给区域、帧数、间隔，设备循环局刷这一块
+    // 页面小动画（Codex 页的像素终端）：后端在帧头 X-Anim 里给区域、帧数、间隔，设备循环局刷这一块
     uint8_t* anim_frames_ = nullptr;
     std::string anim_hash_;
     size_t anim_len_ = 0;  // anim_frames_ 的字节数（帧数 × 每帧大小），尺寸变了要重新下载
@@ -171,7 +171,7 @@ private:
     int64_t anim_next_ms_ = 0;
     int64_t anim_until_ms_ = 0;
     bool sticky_ = false;     // 当前页不自动回首页（帧头 X-Sticky）
-    int idle_target_ = 0;     // 没人操作时回到哪一屏（看完 Claude 提醒后回 Claude 页）
+    int idle_target_ = 0;     // 没人操作时回到哪一屏（看完 Codex 提醒后回 Codex 页）
     int64_t last_activity_ms_ = 0;
     int64_t last_status_ms_ = 0;
     int64_t last_retry_ms_ = 0;

@@ -6,7 +6,7 @@ import time
 import pytest
 
 import run_server
-from app import claude_watch, db, fontpack, product, render
+from app import codex_watch, db, fontpack, product, render
 
 
 @pytest.fixture
@@ -124,16 +124,16 @@ def test_settings_page_shows_shared_data_folder(client):
 
 def test_sessions_from_before_boot_are_forgotten():
     now = time.time()
-    claude_watch.handle({"session_id": "old", "cwd": "C:/w/alpha"}, "UserPromptSubmit")
-    claude_watch.handle({"session_id": "new", "cwd": "/home/me/beta"}, "UserPromptSubmit")
+    codex_watch.handle({"session_id": "old", "cwd": "C:/w/alpha"}, "UserPromptSubmit")
+    codex_watch.handle({"session_id": "new", "cwd": "/home/me/beta"}, "UserPromptSubmit")
     with db.connect() as conn:
-        conn.execute("UPDATE claude_sessions SET updated_at = ? WHERE id = 'old'", (now - 3600,))
-    assert claude_watch.forget_before_boot(boot=now - 600) == 1
-    assert [s.id for s in claude_watch.sessions(include_hidden=True)] == ["new"]
+        conn.execute("UPDATE codex_sessions SET updated_at = ? WHERE id = 'old'", (now - 3600,))
+    assert codex_watch.forget_before_boot(boot=now - 600) == 1
+    assert [s.id for s in codex_watch.sessions(include_hidden=True)] == ["new"]
 
 
 def test_boot_time_is_in_the_past():
-    t = claude_watch.boot_time()
+    t = codex_watch.boot_time()
     assert t is not None and t < time.time()
 
 
